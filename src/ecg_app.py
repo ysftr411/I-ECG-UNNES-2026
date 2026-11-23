@@ -1,3 +1,8 @@
+# ================================================================
+# I-ECG v4 | Toro (Pan-Tompkins termodifikasi, HRV, XAI, GUI) + Tya (prapemrosesan)
+# Perubahan v4: profil atlet dihapus; REFERENCES diganti sumber yang dapat dipertanggungjawabkan;
+# faktor ambang Pan-Tompkins menjadi parameter (PT_THR_FACTOR); pemeriksa laju sampling efektif.
+# ================================================================
 import numpy as np
 import scipy.signal as signal
 import pywt
@@ -9,7 +14,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.gridspec import GridSpec
 import tkinter as tk
-from tkinter import messagebox, ttk, filedialog
+from tkinter import messagebox, ttk, filedialog, simpledialog
 import pandas as pd
 import time
 import threading
@@ -25,6 +30,11 @@ warnings.filterwarnings('ignore')
 FS               = 360     # Frekuensi sampling (Hz). Menentukan resolusi waktu semua tahap
                             # pemfilteran (Tya) dan deteksi puncak R (Toro). Nilai 360 Hz
                             # memenuhi kriteria Nyquist untuk komponen EKG 0,5-40 Hz.
+PT_THR_FACTOR    = 0.10    # Faktor ambang Pan-Tompkins: ambang = PT_THR_FACTOR x persentil ke-PT_THR_PERCENTILE.
+PT_THR_PERCENTILE = 99.5   # Nilai awal 0,20 dari uji pendahuluan (data subjek + MIT-BIH 102); nilai akhir
+                           # ditetapkan lewat analisis sensitivitas pada seluruh rekaman MIT-BIH (Bab III).
+PT_TWAVE_REJECT  = True    # [v4b] Penolakan gelombang T (Pan & Tompkins, 1985): jarak < 360 ms dan kemiringan < 0,5x puncak sebelumnya
+FS_TOLERANCE     = 0.05    # Toleransi selisih laju sampling efektif terhadap FS sebelum HRV dianggap tidak valid
 DISPLAY_WIN_SEC  = 6       # Panjang jendela tampilan grafik real-time (detik)
 FAST_HRV_WIN_SEC      = 60    # Jendela ultra-short-term: pemantauan awal (detik ke-0 sampai <300)
 STANDARD_HRV_WIN_SEC  = 300   # Jendela short-term 5 menit: analisis HRV utama (Task Force ESC/NASPE 1996)
@@ -65,13 +75,12 @@ def normalisasi(v): return v / 100.0
 #     Setiap flag klinis pada Analyzer.analyze() menunjuk ke salah satu kunci di sini,
 #     sehingga narasi yang dihasilkan sistem selalu bisa ditelusuri sumber literaturnya. ---
 REFERENCES = {
-    'nsr':           'Normal Sinus Rhythm: HR 60-100 bpm (AHA/ACC Guidelines).',
-    'spodick':       'Spodick DH (1996). Normal Sinus Heart Rate: 50-90 bpm — Framingham & EPICORE.',
-    'ahaacls':       'AHA ACLS Guidelines 2016 — Bradikardia simtomatik <60 bpm, Takikardia >100 bpm.',
-    'athlete_hr':    'Mesirca P, et al. (2021) Circulation Research — Bradikardia fisiologis atlet 30-60 bpm.',
-    'hrv_taskforce': 'Task Force of ESC and NASPE (1996). Heart Rate Variability. Circulation 93(5):1043-1065.',
-    'rr_cv':         'Regenstrief Institute (LOINC 76644-4) — Variabilitas RR menurun = risiko aritmia.',
-    'af_pattern':    'US Patent 8195280 — Variabilitas RR ekstrem indikasi fibrilasi atrium.',
+    'nsr':                'Hall & Hall (2021): denyut jantung dewasa saat istirahat 60-100 bpm; di bawah 60 bradikardia, di atas 100 takikardia.',
+    'hrv_taskforce':      'Task Force ESC/NASPE (1996). Heart rate variability: standards of measurement. Circulation 93(5):1043-1065.',
+    'hrv_norms':          'Shaffer & Ginsberg (2017). An overview of heart rate variability metrics and norms. Front Public Health 5:258.',
+    'sdnn_operasional':   'Ambang operasional penelitian ini (SDNN > 40 ms baik, < 20 ms sangat rendah); bukan standar klinis, perlu validasi populasi.',
+    'rmssd_operasional':  'Ambang operasional penelitian ini (RMSSD > 30 ms); rentang acuan HRV pada Shaffer & Ginsberg (2017).',
+    'reg_operasional':    'Definisi operasional penelitian ini: Reg = 100 - CV (%); ambang 85% dan 75%; bukan kriteria diagnostik aritmia.',
 }
 
 class ESP32Reader:
@@ -90,6 +99,10 @@ class ESP32Reader:
         self.full_record = []                     # menyimpan seluruh riwayat data untuk diekspor
         self.running   = False
         self.start_t   = 0
+        self.lead_off  = False   # [FIX-L] True bila ESP32 mengirim 0 (elektroda lepas)
+        self.n_rx      = 0       # [v4] jumlah angka valid yang diterima (termasuk 0), untuk laju efektif
+        self.t_first   = None    # [v4] waktu jam PC saat angka pertama diterima
+        self.t_last    = None    # [v4] waktu jam PC saat angka terakhir diterima
 
     def _detect(self):
         # Mencoba menebak port COM ESP32 secara otomatis berdasarkan deskripsi chip USB-to-serial
@@ -138,6 +151,19 @@ class ESP32Reader:
                         continue   # baris rusak/teks non-angka -> dilewati
                     if not np.isfinite(v):
                         continue
+                    # [v4] Hitung laju sampling efektif dari jam PC. Waktu analisis tetap memakai
+                    # nomor sampel/FS, sehingga laju efektif yang menyimpang dari FS membuat
+                    # HR/HRV salah; selisih itu harus terdeteksi (lihat eff_fs()).
+                    _now = time.time()
+                    if self.t_first is None: self.t_first = _now
+                    self.t_last = _now; self.n_rx += 1
+                    # [FIX-L] Firmware (USE_LEADOFF=1) mengirim 0 saat elektroda lepas. Nilai 0 mV
+                    # mustahil untuk keluaran AD8232 (berpusat ±1,5 V), jadi tidak dimasukkan
+                    # ke buffer agar sinyal sampah tidak dianalisis.
+                    if v == 0.0:
+                        self.lead_off = True
+                        continue
+                    self.lead_off = False
                     self.buffer.append(v)
                     if len(self.full_record) < 2000000:   # batas pengaman memori
                         # Waktu dihitung dari nomor sampel / FS (bukan time.time()), karena
@@ -148,6 +174,13 @@ class ESP32Reader:
                         })
             except Exception:
                 time.sleep(0.01)
+
+    def eff_fs(self):
+        # [v4] Laju sampling efektif (Hz) = jumlah angka diterima / selang waktu jam PC.
+        # None bila data belum cukup (kurang dari 5 detik).
+        if self.t_first is None or self.t_last is None or self.n_rx < 2: return None
+        dt = self.t_last - self.t_first
+        return (self.n_rx - 1)/dt if dt >= 5.0 else None
 
     def start(self): threading.Thread(target=self.read_loop, daemon=True).start()
     def stop(self):
@@ -182,6 +215,11 @@ class DatasetReader:
             sig = self._load_from_csv(filepath)
 
         sig = np.asarray(sig, dtype=float)
+        # [v4b] Sampel bernilai tepat 0 pada sinyal yang mediannya jauh dari 0 (mis. offset DC AD8232)
+        # adalah kegagalan pembacaan, bukan data EKG; diganti interpolasi linear agar tidak membuat lonjakan.
+        zero = (sig == 0); self.n_zero_fixed = 0
+        if len(sig) > 10 and zero.mean() > 0.001 and abs(np.median(sig)) > 1.0:
+            idx = np.arange(len(sig)); sig = np.interp(idx, idx[~zero], sig[~zero]); self.n_zero_fixed = int(zero.sum())
         mx = np.max(np.abs(sig)) if len(sig) else 0
         if mx > 20: sig = sig / (mx / 2.0)   # normalisasi kasar bila skala amplitudo dataset jauh berbeda
         self.full_record = sig
@@ -241,9 +279,13 @@ class DatasetReader:
                 dt = np.diff(t)
                 dt = dt[dt > 0]
                 if len(dt):
-                    fs_est = 1.0/np.median(dt)
+                    fs_est = (len(t)-1)/(t[-1]-t[0])   # [v4b] laju rata-rata (tahan data serial bergelombang)
                     if fs_est > 1:
                         fs_detected = int(round(fs_est))
+                        # [FIX-1] Waktu_s hasil ekspor dibulatkan 4 desimal sehingga FS terbaca
+                        # 357 Hz (bukan 360). Selisih <2% dari FS sistem dianggap sama dengan FS.
+                        if abs(fs_detected - FS) / FS < 0.02:
+                            fs_detected = FS
 
         return sig, fs_detected
 
@@ -352,8 +394,9 @@ class PanTompkins:
         self.ref = int(0.2*FS)
 
     def detect(self, ecg):
-        # Implementasi 4 tahap klasik algoritma Pan & Tompkins (1985):
-        # (1) turunan -> (2) pengkuadratan -> (3) integrasi jendela bergerak -> (4) deteksi puncak.
+        # Pan-Tompkins termodifikasi (lima tahap): (1) turunan -> (2) pengkuadratan -> (3) integrasi jendela
+        # bergerak -> (4) ambang berbasis persentil + jarak minimum -> (5) koreksi posisi puncak R.
+        # Tidak memakai search-back maupun pembedaan gelombang T seperti algoritma asli (Pan & Tompkins, 1985).
         if len(ecg) < FS: return np.array([])   # data kurang dari 1 detik, tidak cukup untuk dianalisis
 
         # --- Tahap 1: Penapisan Turunan (Derivative Filter) ---
@@ -370,10 +413,12 @@ class PanTompkins:
         #     menghasilkan sinyal 'amplop' yang lebar puncaknya sebanding durasi QRS. ---
         intg = np.convolve(diff**2, np.ones(int(0.15*FS))/int(0.15*FS), mode='same')
 
-        # --- Tahap 4a: Ambang Adaptif (Adaptive Threshold). Ambang ditetapkan 5% dari
-        #     nilai puncak tertinggi sinyal integrasi pada jendela yang sedang diproses,
+        # --- Tahap 4a: Ambang Adaptif (Adaptive Threshold). Ambang ditetapkan PT_THR_FACTOR kali
+        #     persentil ke-99,5 sinyal integrasi pada jendela yang sedang diproses,
         #     sehingga otomatis menyesuaikan skala amplitudo sinyal (adaptif per rekaman/pasien). ---
-        thr  = np.max(intg)*0.05
+        # [FIX-4] Acuan ambang memakai persentil 99,5 (bukan np.max) agar satu artefak
+        # amplitudo besar tidak menaikkan ambang dan membuat detak normal terlewat.
+        thr  = np.percentile(intg, PT_THR_PERCENTILE)*PT_THR_FACTOR
 
         # --- Tahap 4b: Pencarian puncak kandidat pada sinyal hasil integrasi, dengan
         #     batas jarak minimum antar-puncak (self.ref = periode refrakter) untuk
@@ -388,7 +433,24 @@ class PanTompkins:
         wk = int(0.05*FS)
         out = [np.argmax(np.abs(ecg[max(0,pk-wk):min(len(ecg),pk+wk)]))+max(0,pk-wk)
                for pk in pks]
-        return np.array(sorted(set(out)))   # urutkan & buang indeks duplikat
+        cand = sorted(set(out))                      # urutkan & buang indeks duplikat
+        if not PT_TWAVE_REJECT:
+            return np.array(cand, dtype=int)
+
+        # --- Tahap 4d [v4b]: Penolakan gelombang T. Gelombang T tinggi dapat melewati ambang dan
+        #     terhitung sebagai puncak R kedua. Bila jarak ke puncak yang diterima sebelumnya < 360 ms,
+        #     bandingkan kemiringan maksimum 75 ms sebelum puncak; tolak bila < 0,5x puncak sebelumnya. ---
+        wsl, lim = int(0.075*FS), int(0.36*FS)
+        def _slope(p):
+            seg = ecg[max(0, p-wsl):p+1]
+            return float(np.max(np.abs(np.diff(seg)))) if len(seg) > 1 else 0.0
+        keep, last_sl = [], 0.0
+        for pk in cand:
+            sl = _slope(pk)
+            if keep and (pk - keep[-1]) < lim and sl < 0.5*last_sl:
+                continue
+            keep.append(pk); last_sl = sl
+        return np.array(keep, dtype=int)
 
 
 class Analyzer:
@@ -404,10 +466,11 @@ class Analyzer:
 
         # --- Interval R-R (dalam milidetik) dari selisih antar-indeks puncak R berurutan,
         #     dikonversi dari satuan sampel ke waktu (dibagi FS) lalu ke milidetik (*1000). ---
-        rr  = np.diff(peaks)/FS*1000
+        rr_all = np.diff(peaks)/FS*1000
         # Menyaring interval yang secara fisiologis tidak masuk akal (mis. akibat deteksi
         # puncak R yang meleset), yaitu di luar rentang 300-1800 ms (setara ~33-200 bpm).
-        rr  = rr[(rr>300)&(rr<1800)]
+        ok_rr  = (rr_all>300)&(rr_all<1800)
+        rr     = rr_all[ok_rr]
         if len(rr) < 3: return None, None
 
         # --- Fitur dasar: rata-rata interval R-R dan Heart Rate (HR = 60000/mean RR ms->bpm) ---
@@ -416,7 +479,10 @@ class Analyzer:
         # --- SDNN (Standard Deviation of NN Intervals): variabilitas keseluruhan interval R-R. ---
         sdnn = np.std(rr)
 
-        df = np.diff(rr)   # selisih antar-interval R-R berurutan, dasar RMSSD & pNN50
+        # [FIX-3] Selisih hanya dihitung antar-interval yang BERURUTAN dan sama-sama valid.
+        # (np.diff(rr) pada array yang sudah disaring menghasilkan selisih lintas interval
+        # yang dibuang, sehingga RMSSD/pNN50 tercemar.)
+        df = np.diff(rr_all)[ok_rr[1:] & ok_rr[:-1]]
         # --- RMSSD (Root Mean Square of Successive Differences): mencerminkan variabilitas
         #     jangka pendek / aktivitas parasimpatis. ---
         rmss = np.sqrt(np.mean(df**2)) if len(df) else 0
@@ -441,16 +507,15 @@ class Analyzer:
         # ============================================================
         # SISTEM PAKAR BERBASIS ATURAN (RULE-BASED XAI)
         # Setiap fitur dibandingkan terhadap ambang klinis; skor kumulatif menentukan
-        # label umum (SEHAT/BATAS NORMAL/PERLU EVALUASI), sedangkan flag klinis bersifat
-        # kondisional independen (bisa langsung memicu label 'KELAINAN TERDETEKSI'
+        # label lima tingkat (lihat Tabel 2.4 proposal), sedangkan flag klinis bersifat
+        # kondisional independen (langsung memicu label 'PERINGATAN AWAL'
         # meski skor kumulatif tinggi), agar kondisi berbahaya tidak "tertutupi" rata-rata.
         # ============================================================
 
-        # Ambang bawah HR disesuaikan profil: atlet punya bradikardia sinus fisiologis
-        # (denyut istirahat rendah adalah wajar), sehingga ambangnya diturunkan ke 40 bpm.
-        hr_low = 40 if profile == 'atlet' else 60
+        # Penelitian ini membatasi profil pengguna pada masyarakat umum (HR normal 60-100 bpm).
+        hr_low = 60
         skor = 0; maks = 4
-        if hr_low <= hr <= 100: skor += 1   # HR dalam rentang normal (sesuai profil)
+        if hr_low <= hr <= 100: skor += 1   # HR dalam rentang normal
         if sdnn > 40:           skor += 1   # variabilitas keseluruhan baik
         if rmss > 30:           skor += 1   # variabilitas jangka pendek/parasimpatis baik
         if reg  > 85:           skor += 1   # irama sangat teratur
@@ -460,14 +525,13 @@ class Analyzer:
         #     (mengambil dari dict REFERENCES), sehingga narasi XAI selalu bisa ditelusuri. ---
         flags = []
         if hr > 100:
-            flags.append(f"⚠ TAKIKARDI — HR={hr:.1f} bpm (>100). Ref: {REFERENCES['ahaacls']}")
+            flags.append(f"⚠ TAKIKARDI — HR={hr:.1f} bpm (>100). Ref: {REFERENCES['nsr']}")
         if hr < hr_low:
-            ref_b = REFERENCES['athlete_hr'] if profile=='atlet' else REFERENCES['ahaacls']
-            flags.append(f"⚠ BRADIKARDI — HR={hr:.1f} bpm (<{hr_low}). Ref: {ref_b}")
+            flags.append(f"⚠ BRADIKARDI — HR={hr:.1f} bpm (<{hr_low}). Ref: {REFERENCES['nsr']}")
         if sdnn < 20:
-            flags.append(f"⚠ HRV SANGAT RENDAH — SDNN={sdnn:.1f} ms (<20). Ref: {REFERENCES['hrv_taskforce']}")
+            flags.append(f"⚠ HRV SANGAT RENDAH — SDNN={sdnn:.1f} ms (<20). Ref: {REFERENCES['sdnn_operasional']}")
         if reg < 75:
-            flags.append(f"⚠ IRAMA TIDAK TERATUR — Reg={reg:.1f}% (<75%). Ref: {REFERENCES['af_pattern']}")
+            flags.append(f"⚠ IRAMA TIDAK TERATUR — Reg={reg:.1f}% (<75%). Ref: {REFERENCES['reg_operasional']}")
 
         # --- Penentuan label akhir: flag klinis diprioritaskan; bila belum 300 detik
         #     label diberi status 'ESTIMASI AWAL' agar tidak mengklaim keadaan 'sehat'
@@ -504,66 +568,67 @@ class Analyzer:
                 f"✓ Analisis short-term HRV menggunakan jendela "
                 f"{win:.0f} detik ({n_beat} detak). "
                 f"Durasi memenuhi jendela standar 5 menit untuk evaluasi "
-                f"HRV domain waktu. Hasil tetap merupakan skrining awal, "
-                f"bukan diagnosis klinis definitif."
+                f"HRV domain waktu."
             )
 
-        # --- Narasi klinis otomatis: wujud konkret 'Explainable AI' pada sistem ini ---
-        jenis_analisis = (
-            "analisis HRV short-term 5 menit"
-            if win >= STANDARD_HRV_WIN_SEC
-            else "estimasi HRV ultra-short-term"
-        )
-        naratif = (
-            f"Berdasarkan {jenis_analisis} selama ±{win:.0f} detik "
-            f"(Profil Pasien: {profile.upper()}), sistem menghasilkan:\n\n"
-            f"  📌  {label}\n\n"
-            f"METRIK TERUKUR:\n"
-            f"  • Heart Rate  : {f['HR']} bpm\n"
-            f"  • Jarak R-R   : {f['Mean_RR']} ms (rata-rata)\n"
-            f"  • SDNN (var)  : {f['SDNN']} ms\n"
-            f"  • RMSSD       : {f['RMSSD']} ms\n"
-            f"  • Regularitas : {f['Reg']} %\n\n"
-        )
-
-        if pct >= 75 and not flags and win >= STANDARD_HRV_WIN_SEC:
-            naratif += (
-                "PENJELASAN:\n"
-                "Parameter yang dihitung berada dalam rentang operasional "
-                "yang digunakan sistem. Hasil ini menunjukkan tidak adanya "
-                "flag berdasarkan aturan yang diterapkan pada rekaman saat ini. "
-                "Hasil tidak dapat digunakan untuk menyingkirkan seluruh "
-                "kelainan jantung dan bukan pengganti pemeriksaan klinis.\n\n"
-                f"{validity}"
-            )
-        elif pct >= 75 and not flags:
-            # Skor baik tapi durasi belum 300 dtk — tampilkan narasi estimasi awal
-            naratif += (
-                "PENJELASAN:\n"
-                "Parameter terukur saat ini berada dalam rentang operasional sistem. "
-                "Namun durasi rekaman belum mencapai 5 menit (300 detik) yang "
-                "direkomendasikan Task Force ESC/NASPE 1996, sehingga hasil ini "
-                "hanya bersifat estimasi awal dan belum dapat digunakan sebagai "
-                "dasar interpretasi HRV standar. Lanjutkan perekaman.\n\n"
-                f"{validity}"
-            )
+        # --- Narasi XAI terstruktur [FIX-N]. Metrik (bagian 1), validitas statistik, dan rincian
+        #     flag sudah punya kotak sendiri di panel kanan, sehingga TIDAK diulang di sini.
+        #     Narasi hanya memuat: 2) Temuan Klinis (kriteria mana yang memengaruhi skor) dan
+        #     3) Kesimpulan & Saran (mengapa label akhir demikian). ---
+        kriteria = [
+            (hr_low <= hr <= 100, f"Denyut jantung {hr:.1f} bpm (acuan {hr_low}–100 bpm)"),
+            (sdnn > 40,           f"SDNN {sdnn:.1f} ms (acuan > 40 ms)"),
+            (rmss > 30,           f"RMSSD {rmss:.1f} ms (acuan > 30 ms)"),
+            (reg  > 85,           f"Regularitas {reg:.1f}% (acuan > 85%)"),
+        ]
+        blok = [('h', '2. TEMUAN KLINIS\n'),
+                ('n', f"Kriteria terpenuhi: {skor} dari {maks} (skor {pct:.0f}%)\n")]
+        for ok_k, txt_k in kriteria:
+            blok.append(('ok' if ok_k else 'bad', ('  ✔ ' if ok_k else '  ✘ ') + txt_k + '\n'))
+        if flags:
+            blok.append(('bad', f"Flag klinis: {len(flags)} terdeteksi — rincian dan sumber acuan "
+                                f"pada kotak 'Flag Klinis'.\n"))
         else:
-            naratif += "PENJELASAN KELAINAN / CATATAN:\n"
-            for fl in flags:
-                naratif += f"  {fl}\n"
-            if not flags:
-                naratif += (
-                    "Beberapa indikator HRV berada di bawah rentang optimal. "
-                    "Kondisi ini bisa disebabkan oleh kelelahan, stres, atau sinyal belum stabil. "
-                    "Disarankan perekaman ulang dalam kondisi istirahat."
-                )
-            naratif += f"\n\n{validity}"
+            blok.append(('n', 'Flag klinis: tidak ada.\n'))
+
+        blok.append(('h', '\n3. KESIMPULAN & SARAN\n'))
+        blok.append(('b', f"{label}\n"))
+        # Alasan label. Kasus skor tinggi + flag dijelaskan eksplisit agar tidak tampak kontradiktif.
+        if flags and pct >= 75:
+            alasan = ("Skor tinggi menunjukkan sebagian besar kriteria rata-rata terpenuhi, tetapi "
+                      "flag klinis menilai kondisi tegas yang berdiri sendiri. Flag diprioritaskan "
+                      "agar kondisi yang perlu diperiksa tidak tertutupi nilai rata-rata, sehingga "
+                      "label akhir berupa peringatan.")
+        elif flags:
+            alasan = "Skor kesesuaian rendah dan flag klinis terdeteksi; keduanya mengarah pada hasil yang sama."
+        elif win < STANDARD_HRV_WIN_SEC:
+            alasan = (f"Tidak ada flag klinis, tetapi durasi rekaman ({win:.0f} dtk) belum mencapai "
+                      f"{STANDARD_HRV_WIN_SEC} dtk sehingga hasil berstatus estimasi.")
+        elif pct >= 75:
+            alasan = "Tidak ada flag klinis dan skor ≥ 75%: parameter berada dalam rentang operasional sistem."
+        else:
+            alasan = "Tidak ada flag klinis, tetapi skor di bawah 75% karena kriteria bertanda ✘ pada bagian 2."
+        blok.append(('n', alasan + '\n'))
+
+        if flags:
+            saran = ("Ulangi perekaman dalam kondisi istirahat dengan elektroda terpasang baik. "
+                     "Bila hasil sama, konsultasikan ke tenaga medis.")
+        elif win < STANDARD_HRV_WIN_SEC:
+            saran = f"Lanjutkan perekaman hingga {STANDARD_HRV_WIN_SEC} dtk (5 menit)."
+        elif pct < 75:
+            saran = "Ulangi perekaman dalam kondisi istirahat; konsultasikan ke tenaga medis bila hasil berulang."
+        else:
+            saran = "Tidak ada tindakan khusus dari sistem."
+        blok.append(('n', 'Saran: ' + saran + '\n'))
+        blok.append(('i', 'Hasil ini skrining awal, bukan diagnosis klinis dan bukan pengganti pemeriksaan dokter.'))
+        naratif = ''.join(t for _, t in blok)   # versi teks polos (untuk ekspor Excel)
 
         info = {
             'label':    label,
             'pct':      pct,
             'flags':    flags,
             'naratif':  naratif,
+            'blok':     blok,
             'validity': validity,
             'rr_ms':    rr,
         }
@@ -910,11 +975,10 @@ class ECGApp:
             self._style_ax(self.ax3, 'Tren Heart Rate (BPM) — Real-Time', 'BPM')
             self.ax3.set_xlabel('Waktu (detik)', fontsize=8, color=TEXT_DARK)
             self.ln_hr, = self.ax3.plot([], [], color=LINE_HR, lw=2)
-            # Garis bantu ambang klinis HR (60, 100, dan 40 bpm untuk profil atlet) —
+            # Garis bantu ambang klinis HR (60 dan 100 bpm) —
             # visualisasi langsung dari ambang yang dipakai Analyzer.analyze().
             self.ax3.axhline(60,  color='#3498DB', alpha=0.6, ls='--', lw=1, label='60 bpm')
             self.ax3.axhline(100, color='#E74C3C', alpha=0.6, ls='--', lw=1, label='100 bpm')
-            self.ax3.axhline(40,  color='#2ECC71', alpha=0.6, ls='--', lw=1, label='40 bpm (Atlet)')
             self.ax3.legend(fontsize=7, loc='upper right')
 
         self.canvas1.draw()
@@ -1019,7 +1083,7 @@ class ECGApp:
             lbl.pack(side='left', padx=4)
             setattr(self, attr_name, lbl)
 
-        section('📈 METRIK HRV TERUKUR')
+        section('📈 1. METRIK HRV TERUKUR')
         val_row('HR (BPM)',        'rv_hr')
         val_row('Mean R-R (ms)',   'rv_rr')
         val_row('SDNN (ms)',       'rv_sdnn')
@@ -1044,14 +1108,20 @@ class ECGApp:
                                 font=('Segoe UI',10,'bold'), bg=BG_RIGHT, fg='#7F8C8D')
         self.rv_skor.pack(anchor='w', padx=10, pady=2)
 
-        section('🩺 PENJELASAN NARATIF (XAI — Berbasis Paper)')
-        tk.Label(rf, text='Teks ini menjelaskan hasil analisis untuk dokter & orang awam.',
+        section('🩺 PENJELASAN NARASI XAI')
+        tk.Label(rf, text='Bagian 1 (metrik) ada di atas; rincian flag dan sumber acuan di kotak bawah.',
                  font=('Segoe UI',9,'italic'), bg=BG_RIGHT, fg='#7F8C8D',
                  wraplength=420, justify='left').pack(fill='x', padx=10, pady=(0,4))
-        self.rv_naratif = tk.Text(rf, height=18, font=('Segoe UI',10),
+        self.rv_naratif = tk.Text(rf, height=15, font=('Segoe UI',10),
                                   bg='#F8F9F9', fg=TEXT_DARK, wrap='word',
                                   relief='flat', state='disabled', padx=10, pady=8, spacing2=3)
         self.rv_naratif.pack(fill='x', padx=10, pady=3)
+        # Gaya teks untuk narasi terstruktur: h=judul bagian, b=label, ok/bad=kriteria, i=catatan
+        self.rv_naratif.tag_configure('h',   font=('Segoe UI',10,'bold'), foreground='#154360')
+        self.rv_naratif.tag_configure('b',   font=('Segoe UI',10,'bold'), foreground=TEXT_DARK)
+        self.rv_naratif.tag_configure('ok',  foreground='#1E8449')
+        self.rv_naratif.tag_configure('bad', foreground='#C0392B')
+        self.rv_naratif.tag_configure('i',   font=('Segoe UI',9,'italic'), foreground='#7F8C8D')
 
         section('⚠ FLAG KLINIS TERDETEKSI', bg='#FADBD8', fg='#78281F')
         self.rv_flags = tk.Text(rf, height=6, font=('Segoe UI',9,'bold'),
@@ -1163,6 +1233,11 @@ class ECGApp:
         if self.mode == 'esp32':
             if not self.source or not self.source.connected:
                 self._set_status('ESP32 belum terhubung!'); return
+            # [FIX-6] Kosongkan buffer & rekaman sinyal agar jendela HRV, timer 'Durasi', dan
+            # ekspor Excel dimulai bersamaan dari saat tombol Start ditekan.
+            if isinstance(self.source, ESP32Reader):
+                self.source.buffer.clear()
+                self.source.full_record.clear()
             self._set_status(f'▶ ESP32 | Profil: {self.user_profile.get().upper()}')
 
         self.running = True
@@ -1242,23 +1317,15 @@ class ECGApp:
             fs_asli = getattr(dr, 'fs_hint', None)
 
             if fs_asli is None:
-                # Coba tebak FS dari nama berkas (mis. 'dataset_360hz.csv') bila tidak
-                # terdeteksi dari kolom waktu.
-                basename = os.path.basename(fnm).lower()
-                for hint in ['360','500','250','1000','100','125','200']:
-                    if hint in basename:
-                        try:
-                            fs_asli = int(hint); break
-                        except: pass
-            if fs_asli is None:
-                try:
-                    if not is_excel:
-                        df_peek = pd.read_csv(fnm, nrows=1, header=None)
-                        ncols = df_peek.shape[1]
-                        fs_asli = 360 if ncols >= 186 else 360
-                    else:
-                        fs_asli = FS
-                except: fs_asli = 360
+                # [FIX-2] FS tidak terdeteksi dari data: tanyakan ke pengguna (tidak ditebak dari
+                # nama berkas, karena mis. 'rekaman_100.csv' MIT-BIH sebenarnya bersampling 360 Hz).
+                fs_asli = simpledialog.askinteger(
+                    'Frekuensi Sampling Dataset',
+                    'Frekuensi sampling asli dataset (Hz)?\n(MIT-BIH = 360, hasil ekspor I-ECG = 360)',
+                    initialvalue=FS, minvalue=50, maxvalue=5000, parent=self.root)
+                if fs_asli is None:
+                    self._set_status('Import dibatalkan.')
+                    return
 
             if fs_asli != FS and fs_asli > 0:
                 # Resampling sinyal (interpolasi Fourier) agar jumlah sampel per detik
@@ -1324,7 +1391,18 @@ class ECGApp:
 
         df_hrv  = pd.DataFrame(self.export_hrv)
         df_mtrx = pd.DataFrame(self.export_mtrx)
-        sig_data = getattr(self.source,'full_record',[]) if self.source else []
+        sig_data = list(getattr(self.source,'full_record',[])) if self.source else []
+        csv_note = ''
+        # [FIX-7] Batas Excel = 1.048.576 baris (±48 menit @360 Hz). Bila sinyal lebih panjang,
+        # sinyal mentah disimpan ke CSV terpisah dan sheet 1 dilewati agar ekspor tidak gagal.
+        if len(sig_data) > 1048000:
+            csv_path = os.path.splitext(fnm)[0] + '_sinyal_raw.csv'
+            try:
+                pd.DataFrame(sig_data).to_csv(csv_path, index=False)
+                csv_note = f'\n\nSinyal raw terlalu panjang untuk Excel -> disimpan terpisah:\n{csv_path}'
+            except Exception as e:
+                csv_note = f'\n\nGagal menyimpan CSV sinyal: {e}'
+            sig_data = []
         df_sig  = pd.DataFrame(sig_data) if sig_data else pd.DataFrame()
         df_ref  = pd.DataFrame([{'Kode':k,'Sitasi':v} for k,v in REFERENCES.items()])
         try:
@@ -1335,7 +1413,7 @@ class ECGApp:
                 df_mtrx.to_excel(writer, sheet_name='3_Metrik_Filter', index=False)
                 df_ref .to_excel(writer, sheet_name='4_Referensi',   index=False)
             messagebox.showinfo('✅ Ekspor Berhasil',
-                                f'Tersimpan:\n{fnm}\n\n4 Sheet: Sinyal, HRV+XAI, Metrik Filter, Referensi\n\n'
+                                f'Tersimpan:\n{fnm}{csv_note}\n\n4 Sheet: Sinyal, HRV+XAI, Metrik Filter, Referensi\n\n'
                                 f'💡 Tip: file ini bisa di-import lagi lewat tombol\n'
                                 f'"📂 Import Dataset CSV (Kaggle)" untuk melihat ulang sinyalnya.')
         except Exception as e:
@@ -1436,7 +1514,7 @@ class ECGApp:
         else:
             hrv_start   = 0
             hrv_win_sec = end_idx / FS
-            hrv_mode    = 'ultra_short'
+            hrv_mode    = 'belum_cukup'   # [FIX-5]
 
         hrv_raw = (
             self.dataset_sig[hrv_start:end_idx]
@@ -1444,6 +1522,8 @@ class ECGApp:
             else None
         )
         self.active_hrv_mode = hrv_mode
+        if hrv_mode == 'belum_cukup':
+            self._set_status(f'Playback {hrv_win_sec:.0f} dtk — HRV dihitung mulai detik ke-{FAST_HRV_WIN_SEC}')
         self._process_and_draw(
             disp=disp,
             hrv_raw=hrv_raw,
@@ -1456,7 +1536,7 @@ class ECGApp:
     def _select_hrv_window(self, raw_full):
         """
         Memilih jendela HRV berdasarkan durasi data yang tersedia:
-          - < 60 dtk  : ultra_short (memakai seluruh data yang ada, durasi aktual)
+          - < 60 dtk  : belum_cukup (HRV tidak dihitung)
           - 60–299 dtk: ultra_short (jendela 60 detik)
           - >= 300 dtk : standard   (jendela 300 detik)
         Mengembalikan (hrv_raw, hrv_win_sec, hrv_mode).
@@ -1468,15 +1548,30 @@ class ECGApp:
         if durasi_tersedia >= FAST_HRV_WIN_SEC:
             hrv_raw = raw_full[-FS * FAST_HRV_WIN_SEC:]
             return hrv_raw, FAST_HRV_WIN_SEC, 'ultra_short'
-        # Data < 60 dtk: HRV tetap dihitung dari seluruh data yang sudah terkumpul,
-        # durasi aktual (detik berlalu) ditampilkan di panel metrik.
-        return raw_full, durasi_tersedia, 'ultra_short'
+        # [FIX-5] Data < 60 dtk: HRV tidak dihitung (sesuai Tabel 3.9.2 proposal).
+        return None, durasi_tersedia, 'belum_cukup'
+
+    def _fs_warning(self):
+        # [v4] Pesan peringatan bila laju sampling efektif ESP32 menyimpang dari FS.
+        fe = self.source.eff_fs() if hasattr(self.source, 'eff_fs') else None
+        if fe is not None and abs(fe-FS)/FS > FS_TOLERANCE:
+            return (f'⚠ Laju sampling efektif {fe:.0f} Hz (seharusnya {FS} Hz): HR dan HRV TIDAK VALID. '
+                    f'Periksa firmware, kabel USB, dan baud rate.')
+        return None
 
     def _rt_frame(self, _frame_idx):
+        self._rt_frame_inner(_frame_idx)
+        if self.running and self.source:
+            w = self._fs_warning()
+            if w: self._set_status(w)
+
+    def _rt_frame_inner(self, _frame_idx):
         # Dipanggil oleh _rt_tick() tiap RT_INTERVAL_MS saat mode real-time berjalan.
         # Dua timer terpisah: fast (setiap 2 dtk) untuk jendela 60 dtk,
         # standard (setiap 5 dtk) untuk jendela 300 dtk, agar CPU tidak terbebani.
         if not self.running or not self.source: return
+        if getattr(self.source, 'lead_off', False):   # [FIX-L]
+            self._set_status('⚠ Elektroda lepas / tidak menempel — periksa pemasangan elektroda')
         raw_full = self.source.get_data()
         if len(raw_full) < FS * 2: return
 
@@ -1485,6 +1580,7 @@ class ECGApp:
 
         if hrv_mode == 'belum_cukup':
             self.active_hrv_mode = 'belum_cukup'
+            self._set_status(f'⏳ Mengumpulkan data… {hrv_win_sec:.0f}/{FAST_HRV_WIN_SEC} dtk (HRV mulai dihitung setelah {FAST_HRV_WIN_SEC} dtk)')
             self._process_and_draw(
                 disp=disp,
                 hrv_raw=None,
@@ -1651,8 +1747,11 @@ class ECGApp:
         else:
             clr = '#E67E22'   # oranye — batas/observasi
         self.rv_label.config(text=lbl, fg=clr)
-        self.rv_skor .config(text=f"Skor Kesesuaian: {info['pct']:.1f}%")
-        self._set_text(self.rv_naratif, info['naratif'])
+        skor_txt = f"Skor Kesesuaian: {info['pct']:.1f}%"
+        if info['flags'] and info['pct'] >= 75:
+            skor_txt += '  (label ditentukan oleh flag klinis)'
+        self.rv_skor .config(text=skor_txt)
+        self._set_narasi(self.rv_naratif, info.get('blok'), info['naratif'])
         self._set_text(self.rv_flags,
                        '\n\n'.join(info['flags']) if info['flags']
                        else '✅ Tidak ada flag klinis terdeteksi.')
@@ -1678,6 +1777,7 @@ class ECGApp:
             'N_Beats': f['N_Beats'], 'Win_sec': f['Window_Sec'],
             'Label': info['label'], 'Skor_%': info['pct'],
             'Flags': ' | '.join(info['flags']) if info['flags'] else '—',
+            'Validitas': info['validity'],
             'Narasi_XAI': info['naratif'],
         })
         self.export_mtrx.append({
@@ -1687,6 +1787,17 @@ class ECGApp:
             'SNR_MA':    metrics['ma'][0],       'PRD_MA':   metrics['ma'][2],
             'SNR_Wave':  metrics['wavelet'][0],  'PRD_Wave': metrics['wavelet'][2],
         })
+
+    def _set_narasi(self, widget, blok, plain=''):
+        # Mengisi Text read-only dengan blok narasi berwarna: list (tag, teks).
+        widget.config(state='normal')
+        widget.delete('1.0','end')
+        if blok:
+            for tag, txt in blok:
+                widget.insert('end', txt, tag)
+        else:
+            widget.insert('end', plain)
+        widget.config(state='disabled')
 
     def _set_text(self, widget, txt):
         # Fungsi bantu untuk mengisi widget Tkinter Text yang bersifat read-only (disabled).

@@ -9,6 +9,11 @@
 
 #define ADS_ADDR      0x48
 #define FS_HZ         360
+// Pilihan rentang ADC. Keluaran AD8232 berpusat ±1,5 V: bila puncak R terpotong
+// (LED internal GPIO2 menyala saat ADC jenuh), ubah ke 1 (±4,096 V; 0,125 mV/bit).
+// Ubah juga Tabel 3.6.2 dan Persamaan 3.1 di proposal bila nilainya diganti.
+#define ADC_GAIN_ONE  0
+
 #define SDA_PIN       21
 #define SCL_PIN       22
 
@@ -19,6 +24,15 @@
 #define PIN_LO_MINUS  18
 
 Adafruit_ADS1115 ads;
+
+#if ADC_GAIN_ONE
+  #define ADC_GAIN       GAIN_ONE
+  #define MV100_PER_LSB  12.5f     // 0,125 mV/bit x 100
+#else
+  #define ADC_GAIN       GAIN_TWO
+  #define MV100_PER_LSB  6.25f     // 0,0625 mV/bit x 100
+#endif
+#define PIN_CLIP_LED   2
 
 const unsigned long PERIOD_US = 1000000UL / FS_HZ;   // ~2777 us
 unsigned long nextT;
@@ -39,6 +53,8 @@ bool readConversion(int16_t &out) {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(PIN_CLIP_LED, OUTPUT);
+  digitalWrite(PIN_CLIP_LED, LOW);
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(400000);                     // I2C 400 kHz
 
@@ -50,11 +66,10 @@ void setup() {
   if (!ads.begin(ADS_ADDR)) {
     // Jangan kirim teks ke serial (bisa merusak parsing di Python).
     // LED internal berkedip cepat sebagai penanda error.
-    pinMode(2, OUTPUT);
-    while (1) { digitalWrite(2, !digitalRead(2)); delay(150); }
+    while (1) { digitalWrite(PIN_CLIP_LED, !digitalRead(PIN_CLIP_LED)); delay(150); }
   }
 
-  ads.setGain(GAIN_TWO);                     // +/-2.048 V -> 0.0625 mV/bit
+  ads.setGain(ADC_GAIN);
   ads.setDataRate(RATE_ADS1115_860SPS);
   ads.startADCReading(ADS1X15_REG_CONFIG_MUX_SINGLE_0, true);   // continuous, A0
   Wire.setClock(400000);                     // pastikan clock tetap 400 kHz setelah begin()
@@ -79,7 +94,10 @@ void loop() {
   }
 #endif
 
-  // mV = raw * 0.0625  ->  mV x 100 = raw * 6.25
-  long v100 = lroundf(raw * 6.25f);
+  // Indikator jenuh ADC: LED menyala bila sampel mendekati batas rentang.
+  digitalWrite(PIN_CLIP_LED, (raw >= 32700 || raw <= -32700) ? HIGH : LOW);
+
+  // mV x 100 = raw * (mV/bit x 100)
+  long v100 = lroundf(raw * MV100_PER_LSB);
   Serial.println(v100);
 }
