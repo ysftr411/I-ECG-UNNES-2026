@@ -1,4 +1,4 @@
-# I-ECG: Explainable ECG System
+# I-ECG: Intelligent ECG System
 
 ### Performa Algoritma Pan-Tompkins dan Analisis HRV untuk Explainable AI (XAI) Diagnosa Kesehatan Jantung pada Sistem Monitoring Elektrokardiogram Portable
 

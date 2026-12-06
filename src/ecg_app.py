@@ -736,7 +736,7 @@ def _maksimalkan(root):
 class ECGApp:
     def __init__(self, root):
         self.root = root
-        self.root.title('Explainable ECG System (I-ECG) | UNNES 2026')
+        self.root.title('Intelligent ECG System (I-ECG) | UNNES 2026')
         self.root.configure(bg=BG_MAIN)
         _pilih_font(self.root)   # [UI v5] pilih huruf terbaik yang tersedia
         _maksimalkan(self.root)
@@ -801,7 +801,7 @@ class ECGApp:
         tk.Label(tbar, text='  I-ECG', font=(UI_FONT,15,'bold'),
                  bg=HEADER_BG, fg='white').pack(side='left', pady=8)
         tk.Label(tbar,
-                 text=' EXPLAINABLE ECG SYSTEM  ·  UNNES 2026',
+                 text=' INTELLIGENT ECG SYSTEM  ·  UNNES 2026',
                  font=(UI_FONT,10,'bold'), bg=HEADER_BG, fg='#93C5FD').pack(side='left', pady=8)
 
         self.btn_toggle_panel = tk.Button(
