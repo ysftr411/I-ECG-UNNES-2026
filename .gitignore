@@ -92,3 +92,5 @@ build/
 *.hex
 *.elf
 *.bin
+# Hasil build installer
+installer/Output/

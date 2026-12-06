@@ -1,0 +1,2 @@
+# Kebutuhan tambahan untuk membangun installer Windows (.exe)
+pyinstaller>=6.10

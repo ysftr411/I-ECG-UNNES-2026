@@ -1,5 +1,8 @@
 # ================================================================
-# I-ECG v4 | Toro (Pan-Tompkins termodifikasi, HRV, XAI, GUI) + Tya (prapemrosesan)
+# I-ECG v5 | Toro (Pan-Tompkins termodifikasi, HRV, XAI, GUI) + Tya (prapemrosesan)
+# Perubahan v5: ambang adaptif SPKI/NPKI + search-back (PT_THR_MODE='adaptif'); ambang tetap v4 jadi
+#   pembanding (PT_THR_MODE='tetap'); kemiringan pembeda gelombang T diukur pada sinyal turunan;
+#   N_Beats = jumlah puncak R terdeteksi pada jendela.
 # Perubahan v4: profil atlet dihapus; REFERENCES diganti sumber yang dapat dipertanggungjawabkan;
 # faktor ambang Pan-Tompkins menjadi parameter (PT_THR_FACTOR); pemeriksa laju sampling efektif.
 # ================================================================
@@ -30,9 +33,12 @@ warnings.filterwarnings('ignore')
 FS               = 360     # Frekuensi sampling (Hz). Menentukan resolusi waktu semua tahap
                             # pemfilteran (Tya) dan deteksi puncak R (Toro). Nilai 360 Hz
                             # memenuhi kriteria Nyquist untuk komponen EKG 0,5-40 Hz.
-PT_THR_FACTOR    = 0.10    # Faktor ambang Pan-Tompkins: ambang = PT_THR_FACTOR x persentil ke-PT_THR_PERCENTILE.
-PT_THR_PERCENTILE = 99.5   # Nilai awal 0,20 dari uji pendahuluan (data subjek + MIT-BIH 102); nilai akhir
-                           # ditetapkan lewat analisis sensitivitas pada seluruh rekaman MIT-BIH (Bab III).
+PT_THR_MODE      = 'adaptif'  # [v5] 'adaptif' = ambang SPKI/NPKI + search-back (Pan & Tompkins, 1985), metode utama.
+                              #      'tetap'   = ambang tetap berbasis persentil (versi v4), pembanding analisis sensitivitas.
+PT_THR_FACTOR    = 0.10    # [mode 'tetap'] ambang = PT_THR_FACTOR x persentil ke-PT_THR_PERCENTILE sinyal MWI.
+PT_THR_PERCENTILE = 99.5   # [mode 'tetap'] nilai 0,10 dipakai sejak v4; nilai akhir ditetapkan lewat analisis sensitivitas.
+PT_INIT_SEC      = 2.0     # [v5] durasi awal sinyal MWI untuk estimasi awal SPKI dan NPKI (detik)
+PT_SEARCHBACK_K  = 1.66    # [v5] search-back bila selang antar-QRS > 1,66 x rerata 8 interval R-R terakhir
 PT_TWAVE_REJECT  = True    # [v4b] Penolakan gelombang T (Pan & Tompkins, 1985): jarak < 360 ms dan kemiringan < 0,5x puncak sebelumnya
 FS_TOLERANCE     = 0.05    # Toleransi selisih laju sampling efektif terhadap FS sebelum HRV dianggap tidak valid
 DISPLAY_WIN_SEC  = 6       # Panjang jendela tampilan grafik real-time (detik)
@@ -49,22 +55,53 @@ PLAYBACK_DISP_WIN_SEC = 15
 WINDOW_DISP_PLAYBACK  = FS * PLAYBACK_DISP_WIN_SEC
 
 # --- Palet warna UI (tidak berkaitan dengan algoritma, murni tampilan) ---
-BG_MAIN     = '#F4F7F6'
+# [UI v5] Tema diselaraskan dengan website dokumentasi I-ECG (navy #0B1F3A, aksen #1D4ED8,
+#         latar #F4F7FB). Hanya warna/huruf/jarak yang berubah; posisi widget sama dengan v5.
+BG_MAIN     = '#F4F7FB'   # latar aplikasi (sama dengan website)
 BG_PLOT     = '#FFFFFF'
 BG_RIGHT    = '#FFFFFF'
-HEADER_BG   = '#2C3E50'
-LINE_RAW    = '#BDC3C7'
-LINE_NOTCH  = '#F39C12'
-LINE_BP     = '#9B59B6'
-LINE_MA     = '#3498DB'
-LINE_CLN    = '#2ECC71'
-LINE_HR     = '#E67E22'
-LINE_RR     = '#3498DB'
-R_COLOR     = '#E74C3C'
-BTN_ACCENT  = '#2980B9'
-BTN_HOVER   = '#3498DB'
-TEXT_DARK   = '#2C3E50'
-GRID_CLR    = '#E0E6ED'
+HEADER_BG   = '#0B1F3A'   # navy website
+HEADER_BG2  = '#13294B'   # navy sedikit lebih terang (pil durasi, tombol header)
+LINE_RAW    = '#94A3B8'   # T0 raw: abu-abu slate
+LINE_NOTCH  = '#F59E0B'   # T1 notch: amber
+LINE_BP     = '#8B5CF6'   # T2 bandpass: ungu
+LINE_MA     = '#0D9488'   # T3 moving average: teal
+LINE_CLN    = '#1D4ED8'   # T4 wavelet / sinyal bersih: biru aksen website
+LINE_HR     = '#EA580C'
+LINE_RR     = '#3B82F6'
+R_COLOR     = '#DC2626'
+BTN_ACCENT  = '#1D4ED8'   # aksen website
+BTN_HOVER   = '#1E40AF'
+TEXT_DARK   = '#0F172A'
+TEXT_MUTED  = '#64748B'
+GRID_CLR    = '#E8EDF4'
+BORDER_CLR  = '#DCE3EE'
+SURFACE_ALT = '#F8FAFC'   # isi kotak teks panel kanan
+ACCENT_SOFT = '#EFF6FF'   # kotak nilai metrik
+BTN_SECOND  = '#E8EEF7'   # tombol sekunder
+BTN_OFF     = '#94A3B8'   # tombol nonaktif
+OK_CLR      = '#15803D'
+BAD_CLR     = '#B91C1C'
+WARN_CLR    = '#B45309'
+OBS_CLR     = '#C2410C'
+
+# Huruf: dipilih otomatis saat aplikasi dibuka (lihat _pilih_font). Website memakai
+# Plus Jakarta Sans/Inter; bila tidak terpasang di Windows, dipakai Segoe UI.
+UI_FONT     = 'Segoe UI'
+FONT_PREF   = ['Plus Jakarta Sans', 'Inter', 'Segoe UI', 'Helvetica', 'Arial']
+
+def _pilih_font(root):
+    global UI_FONT
+    try:
+        from tkinter import font as tkfont
+        fams = set(tkfont.families(root))
+        for f in FONT_PREF:
+            if f in fams:
+                UI_FONT = f; break
+    except Exception:
+        pass
+    plt.rcParams['font.family'] = [UI_FONT, 'DejaVu Sans']
+    plt.rcParams['axes.titleweight'] = 'bold'
 
 def normalisasi(v): return v / 100.0
 # ^ Mengubah nilai mentah dari ESP32 (dikirim dalam skala x100 agar presisi desimal
@@ -387,70 +424,116 @@ class Denoiser:
 # menurunkan fitur HRV dan klasifikasi kondisi jantung berbasis aturan (rule-based XAI).
 # ================================================================
 class PanTompkins:
-    def __init__(self):
+    def __init__(self, mode=None):
         # Periode refrakter minimum antar-detak jantung (dalam sampel), digunakan agar
         # algoritma tidak mendeteksi dua puncak R pada satu kompleks QRS yang sama.
         # 0,2*FS = 200 milidetik, mendekati periode refrakter fisiologis jantung.
-        self.ref = int(0.2*FS)
+        self.ref  = int(0.2*FS)
+        self.mode = mode or PT_THR_MODE   # 'adaptif' (utama) atau 'tetap' (pembanding)
 
     def detect(self, ecg):
-        # Pan-Tompkins termodifikasi (lima tahap): (1) turunan -> (2) pengkuadratan -> (3) integrasi jendela
-        # bergerak -> (4) ambang berbasis persentil + jarak minimum -> (5) koreksi posisi puncak R.
-        # Tidak memakai search-back maupun pembedaan gelombang T seperti algoritma asli (Pan & Tompkins, 1985).
-        if len(ecg) < FS: return np.array([])   # data kurang dari 1 detik, tidak cukup untuk dianalisis
+        # Pan-Tompkins (lima tahap): (1) turunan -> (2) pengkuadratan -> (3) integrasi jendela
+        # bergerak (MWI) -> (4) ambang + pembeda gelombang T (+ search-back pada mode 'adaptif')
+        # -> (5) koreksi posisi puncak R pada sinyal EKG bersih.
+        # Band-pass 5-15 Hz asli tidak dipakai karena digantikan prapemrosesan (Tya).
+        if len(ecg) < FS: return np.array([], dtype=int)   # data kurang dari 1 detik
 
-        # --- Tahap 1: Penapisan Turunan (Derivative Filter) ---
-        # Kernel 5-titik [1, 2, 0, -2, -1] menonjolkan kemiringan (slope) sinyal, yang
-        # paling curam terjadi pada kompleks QRS dibanding gelombang P/T yang lebih landai.
-        # Faktor (1/8)*FS menormalisasi skala turunan terhadap frekuensi sampling.
+        # --- Tahap 1: Filter turunan, kernel [1, 2, 0, -2, -1] x (1/8)*FS (Persamaan 2.5).
+        #     mode='same' = keluaran berpusat sehingga tidak ada keterlambatan 2 sampel. ---
         b    = np.array([1,2,0,-2,-1])*(1/8)*FS
         diff = np.convolve(ecg, b, mode='same')
 
-        # --- Tahap 2 & 3 digabung dalam satu baris: Pengkuadratan lalu Integrasi Jendela
-        #     Bergerak (Moving Window Integration/MWI). Pengkuadratan (diff**2) membuat
-        #     semua nilai positif dan menonjolkan komponen frekuensi tinggi QRS. MWI dengan
-        #     jendela 0,15*FS sampel (150 ms, mendekati durasi tipikal kompleks QRS)
-        #     menghasilkan sinyal 'amplop' yang lebar puncaknya sebanding durasi QRS. ---
-        intg = np.convolve(diff**2, np.ones(int(0.15*FS))/int(0.15*FS), mode='same')
+        # --- Tahap 2 & 3: Pengkuadratan (2.6) lalu MWI 0,15*FS = 54 sampel (2.7-2.8). ---
+        nw   = int(0.15*FS)
+        intg = np.convolve(diff**2, np.ones(nw)/nw, mode='same')
 
-        # --- Tahap 4a: Ambang Adaptif (Adaptive Threshold). Ambang ditetapkan PT_THR_FACTOR kali
-        #     persentil ke-99,5 sinyal integrasi pada jendela yang sedang diproses,
-        #     sehingga otomatis menyesuaikan skala amplitudo sinyal (adaptif per rekaman/pasien). ---
-        # [FIX-4] Acuan ambang memakai persentil 99,5 (bukan np.max) agar satu artefak
-        # amplitudo besar tidak menaikkan ambang dan membuat detak normal terlewat.
-        thr  = np.percentile(intg, PT_THR_PERCENTILE)*PT_THR_FACTOR
+        # --- Tahap 4: pemilihan kandidat QRS pada sinyal MWI ---
+        if self.mode == 'tetap':
+            cand = self._ambang_tetap(intg, diff)
+        else:
+            cand = self._ambang_adaptif(intg, diff)
 
-        # --- Tahap 4b: Pencarian puncak kandidat pada sinyal hasil integrasi, dengan
-        #     batas jarak minimum antar-puncak (self.ref = periode refrakter) untuk
-        #     mencegah deteksi ganda pada satu kompleks QRS. ---
-        pks,_ = signal.find_peaks(intg, distance=self.ref, height=thr)
-
-        # --- Tahap 4c: Penghalusan Lokasi Puncak (Peak Refinement). Karena proses MWI
-        #     menggeser & melebarkan posisi puncak, lokasi puncak R yang presisi dicari
-        #     ulang pada sinyal EKG asli (bukan sinyal integrasi), yaitu titik dengan
-        #     nilai absolut tertinggi dalam jendela pendek ±0,05*FS sampel (±50 ms) di
-        #     sekitar tiap kandidat puncak. ---
+        # --- Tahap 5: Koreksi posisi puncak R (2.10-2.11). MWI menggeser & melebarkan puncak,
+        #     sehingga posisi dicari ulang pada sinyal EKG bersih: nilai absolut terbesar
+        #     dalam jendela ±0,05*FS = ±18 sampel. ---
         wk = int(0.05*FS)
         out = [np.argmax(np.abs(ecg[max(0,pk-wk):min(len(ecg),pk+wk)]))+max(0,pk-wk)
-               for pk in pks]
-        cand = sorted(set(out))                      # urutkan & buang indeks duplikat
-        if not PT_TWAVE_REJECT:
-            return np.array(cand, dtype=int)
+               for pk in cand]
+        out = sorted(set(out))
+        # Dua kandidat yang setelah koreksi jatuh < periode refrakter digabung (ambil yang pertama).
+        keep = []
+        for p in out:
+            if not keep or p - keep[-1] >= self.ref: keep.append(p)
+        return np.array(keep, dtype=int)
 
-        # --- Tahap 4d [v4b]: Penolakan gelombang T. Gelombang T tinggi dapat melewati ambang dan
-        #     terhitung sebagai puncak R kedua. Bila jarak ke puncak yang diterima sebelumnya < 360 ms,
-        #     bandingkan kemiringan maksimum 75 ms sebelum puncak; tolak bila < 0,5x puncak sebelumnya. ---
-        wsl, lim = int(0.075*FS), int(0.36*FS)
-        def _slope(p):
-            seg = ecg[max(0, p-wsl):p+1]
-            return float(np.max(np.abs(np.diff(seg)))) if len(seg) > 1 else 0.0
-        keep, last_sl = [], 0.0
-        for pk in cand:
-            sl = _slope(pk)
+    def _slope(self, diff, p):
+        # Kemiringan maksimum = nilai absolut terbesar sinyal turunan pada 75 ms sebelum kandidat
+        # sampai kandidat. Dipakai pembeda gelombang T (Pan & Tompkins, 1985).
+        wsl = int(0.075*FS)
+        seg = diff[max(0, p-wsl):p+1]
+        return float(np.max(np.abs(seg))) if len(seg) else 0.0
+
+    def _ambang_tetap(self, intg, diff):
+        # [Pembanding, versi v4] Ambang tetap = PT_THR_FACTOR x persentil ke-PT_THR_PERCENTILE MWI,
+        # jarak minimum = periode refrakter, lalu penolakan gelombang T.
+        thr  = np.percentile(intg, PT_THR_PERCENTILE)*PT_THR_FACTOR
+        pks,_ = signal.find_peaks(intg, distance=self.ref, height=thr)
+        if not PT_TWAVE_REJECT: return list(pks)
+        lim = int(0.36*FS); keep, last_sl = [], 0.0
+        for pk in pks:
+            sl = self._slope(diff, pk)
             if keep and (pk - keep[-1]) < lim and sl < 0.5*last_sl:
                 continue
             keep.append(pk); last_sl = sl
-        return np.array(keep, dtype=int)
+        return keep
+
+    def _ambang_adaptif(self, intg, diff):
+        # [v5, metode utama] Ambang adaptif Pan & Tompkins (1985) pada sinyal MWI:
+        #   T1 = NPKI + 0,25 (SPKI - NPKI)   (Persamaan 2.9);   T2 = 0,5 T1
+        #   puncak sinyal : SPKI <- 0,125 P + 0,875 SPKI
+        #   puncak derau  : NPKI <- 0,125 P + 0,875 NPKI
+        #   search-back   : SPKI <- 0,25 P + 0,75 SPKI  (puncak dipulihkan dengan ambang T2)
+        # Estimasi awal dari PT_INIT_SEC detik pertama: SPKI = 0,25 x maks, NPKI = 0,5 x rerata.
+        n0   = min(len(intg), int(PT_INIT_SEC*FS))
+        spki = 0.25*float(np.max(intg[:n0]))
+        npki = 0.50*float(np.mean(intg[:n0]))
+        # Semua puncak lokal MWI dengan jarak >= periode refrakter adalah kandidat (sinyal atau derau).
+        pks,_ = signal.find_peaks(intg, distance=self.ref)
+        lim_t = int(0.36*FS)
+        qrs, qrs_slope = [], []          # QRS yang diterima dan kemiringannya
+        noise = []                       # puncak derau (indeks) sejak QRS terakhir, untuk search-back
+        rr_hist = []                     # 8 interval R-R terakhir (sampel)
+
+        def terima(pk, sl):
+            if qrs: rr_hist.append(pk - qrs[-1]); del rr_hist[:-8]
+            qrs.append(pk); qrs_slope.append(sl); noise.clear()
+
+        for pk in pks:
+            h  = float(intg[pk])
+            t1 = npki + 0.25*(spki - npki); t2 = 0.5*t1
+
+            # --- Search-back: selang sejak QRS terakhir melampaui 1,66 x rerata R-R ---
+            if qrs and len(rr_hist) >= 1 and (pk - qrs[-1]) > PT_SEARCHBACK_K*np.mean(rr_hist):
+                calon = [p for p in noise if p - qrs[-1] >= self.ref and intg[p] > t2]
+                if calon:
+                    pb = max(calon, key=lambda p: intg[p])
+                    spki = 0.25*float(intg[pb]) + 0.75*spki
+                    terima(pb, self._slope(diff, pb))
+                    t1 = npki + 0.25*(spki - npki); t2 = 0.5*t1
+
+            if h > t1 and (not qrs or pk - qrs[-1] >= self.ref):
+                sl = self._slope(diff, pk)
+                # --- Pembeda gelombang T: < 360 ms dari QRS sebelumnya dan kemiringan < 0,5x ---
+                if PT_TWAVE_REJECT and qrs and (pk - qrs[-1]) < lim_t and sl < 0.5*qrs_slope[-1]:
+                    npki = 0.125*h + 0.875*npki
+                    noise.append(pk)
+                    continue
+                spki = 0.125*h + 0.875*spki
+                terima(pk, sl)
+            else:
+                npki = 0.125*h + 0.875*npki
+                noise.append(pk)
+        return qrs
 
 
 class Analyzer:
@@ -500,7 +583,7 @@ class Analyzer:
             'RMSSD':    round(rmss,2),
             'pNN50':    round(pnn,1),
             'Reg':      reg,
-            'N_Beats':  len(rr)+1,
+            'N_Beats':  len(peaks),   # [v5] jumlah puncak R terdeteksi pada jendela
             'Window_Sec': window_sec_actual,
         }
 
@@ -642,12 +725,21 @@ class Analyzer:
 #   Tab 1 'Dashboard Real-Time & XAI'      -> menonjolkan hasil kerja Toro
 #   Tab 2 'Dashboard Tahapan Filter'       -> menonjolkan hasil kerja Tya
 # ================================================================
+def _maksimalkan(root):
+    """Buka jendela dalam ukuran penuh (Windows: 'zoomed'; Linux: atribut -zoomed)."""
+    try: root.state('zoomed')
+    except tk.TclError:
+        try: root.attributes('-zoomed', True)
+        except tk.TclError: pass
+
+
 class ECGApp:
     def __init__(self, root):
         self.root = root
         self.root.title('Explainable ECG System (I-ECG) | UNNES 2026')
         self.root.configure(bg=BG_MAIN)
-        self.root.state('zoomed')
+        _pilih_font(self.root)   # [UI v5] pilih huruf terbaik yang tersedia
+        _maksimalkan(self.root)
 
         # Instansiasi modul inti: satu Denoiser (Tya), satu PanTompkins & satu Analyzer (Toro)
         self.denoiser = Denoiser()
@@ -700,78 +792,96 @@ class ECGApp:
         # Membangun seluruh elemen antarmuka: toolbar atas, dua tab grafik (Matplotlib
         # ditanam dalam Tkinter via FigureCanvasTkAgg), panel kanan (Toro/Tya, saling
         # bertukar sesuai tab aktif), serta baris tombol kontrol & playback di bawah.
+        # [UI v5] Susunan & urutan pack SAMA dengan v5; yang diubah hanya warna, huruf, jarak.
         root = self.root
 
-        tbar = tk.Frame(root, bg=HEADER_BG, height=40)
+        tbar = tk.Frame(root, bg=HEADER_BG, height=52)
         tbar.pack(fill='x', side='top')
         tbar.pack_propagate(False)
+        tk.Label(tbar, text='  I-ECG', font=(UI_FONT,15,'bold'),
+                 bg=HEADER_BG, fg='white').pack(side='left', pady=8)
         tk.Label(tbar,
-                 text='  I-ECG: EXPLAINABLE ECG SYSTEM  |  UNNES 2026',
-                 font=('Segoe UI',11,'bold'), bg=HEADER_BG, fg='white').pack(side='left', pady=8)
+                 text=' EXPLAINABLE ECG SYSTEM  ·  UNNES 2026',
+                 font=(UI_FONT,10,'bold'), bg=HEADER_BG, fg='#93C5FD').pack(side='left', pady=8)
 
         self.btn_toggle_panel = tk.Button(
             tbar,
             text='◀ Sembunyikan Panel',
-            font=('Segoe UI',8,'bold'),
-            bg='#1A252F', fg='#BDC3C7',
-            activebackground='#2C3E50', activeforeground='white',
-            relief='flat', cursor='hand2', padx=10,
+            font=(UI_FONT,9,'bold'),
+            bg=HEADER_BG2, fg='#E2E8F0',
+            activebackground='#1E3A66', activeforeground='white',
+            relief='flat', bd=0, cursor='hand2', padx=14, pady=4,
+            highlightthickness=0,
             command=self._toggle_panel_kanan)
-        self.btn_toggle_panel.pack(side='right', padx=10, pady=6)
+        self.btn_toggle_panel.pack(side='right', padx=12, pady=10)
 
         # Penghitung durasi perekaman (detik berlalu sejak tombol Mulai ditekan)
         self.lbl_elapsed = tk.Label(
             tbar, text='⏱ Durasi: 00:00 (0 dtk)',
-            font=('Segoe UI',10,'bold'), bg='#1A252F', fg='#2ECC71', padx=10)
-        self.lbl_elapsed.pack(side='right', padx=6, pady=6)
+            font=(UI_FONT,10,'bold'), bg=HEADER_BG2, fg='#4ADE80', padx=14, pady=4)
+        self.lbl_elapsed.pack(side='right', padx=4, pady=10)
+
+        # Garis aksen tipis di bawah header (identitas visual website)
+        tk.Frame(root, bg=BTN_ACCENT, height=3).pack(fill='x', side='top')
 
         self._body_frame = tk.Frame(root, bg=BG_MAIN)
-        self._body_frame.pack(fill='both', expand=True, padx=10, pady=(6,0))
+        self._body_frame.pack(fill='both', expand=True, padx=12, pady=(10,0))
 
         self._left_frame = tk.Frame(self._body_frame, bg=BG_MAIN)
         self._left_frame.pack(side='left', fill='both', expand=True)
 
         style = ttk.Style()
         style.theme_use('default')
-        style.configure('TNotebook', background=BG_MAIN, borderwidth=0)
-        style.configure('TNotebook.Tab', padding=[15,6],
-                        font=('Segoe UI',9,'bold'),
-                        background='#D5D8DC', foreground=TEXT_DARK)
+        style.configure('TNotebook', background=BG_MAIN, borderwidth=0, tabmargins=[0,0,0,0])
+        style.configure('TNotebook.Tab', padding=[18,8],
+                        font=(UI_FONT,10,'bold'),
+                        background='#E2E8F0', foreground='#334155',
+                        borderwidth=0, focuscolor=BG_MAIN)
         style.map('TNotebook.Tab',
-                  background=[('selected', BTN_ACCENT)],
-                  foreground=[('selected','white')])
+                  background=[('selected', BTN_ACCENT), ('active', '#CBD5E1')],
+                  foreground=[('selected','white')],
+                  expand=[('selected', [0,0,0,0])])
+        style.configure('IECG.Vertical.TScrollbar', background='#CBD5E1',
+                        troughcolor=SURFACE_ALT, borderwidth=0, arrowsize=12,
+                        arrowcolor=TEXT_MUTED)
 
         self.notebook = ttk.Notebook(self._left_frame)
         self.notebook.pack(fill='both', expand=True)
         self.notebook.bind('<<NotebookTabChanged>>', self._on_tab_changed)
 
-        self.tab1 = tk.Frame(self.notebook, bg=BG_MAIN)   # Tab 1: fokus Toro (real-time & XAI)
-        self.tab2 = tk.Frame(self.notebook, bg=BG_MAIN)   # Tab 2: fokus Tya (tahapan filter)
+        self.tab1 = tk.Frame(self.notebook, bg=BG_PLOT,      # Tab 1: fokus Toro (real-time & XAI)
+                             highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
+        self.tab2 = tk.Frame(self.notebook, bg=BG_PLOT,      # Tab 2: fokus Tya (tahapan filter)
+                             highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
         self.notebook.add(self.tab1, text='  Dashboard (Real-Time & XAI)  ')
         self.notebook.add(self.tab2, text='  Dashboard (Tahapan Filter)  ')
 
-        self.fig1 = plt.figure(figsize=(11,7.5), facecolor=BG_MAIN)
+        self.fig1 = plt.figure(figsize=(11,7.5), facecolor=BG_PLOT)
         self.canvas1 = FigureCanvasTkAgg(self.fig1, master=self.tab1)
+        self.canvas1.get_tk_widget().configure(bg=BG_PLOT, highlightthickness=0)
         self.canvas1.get_tk_widget().pack(fill='both', expand=True)
 
-        self.fig2 = plt.figure(figsize=(11,7.5), facecolor=BG_MAIN)
+        self.fig2 = plt.figure(figsize=(11,7.5), facecolor=BG_PLOT)
         self.canvas2 = FigureCanvasTkAgg(self.fig2, master=self.tab2)
+        self.canvas2.get_tk_widget().configure(bg=BG_PLOT, highlightthickness=0)
         self.canvas2.get_tk_widget().pack(fill='both', expand=True)
         self.fig2.canvas.mpl_connect('button_press_event', self._on_tab2_click)
 
-        self.right_outer = tk.Frame(self._body_frame, bg=BG_MAIN, width=460)
-        self.right_outer.pack(side='right', fill='y', padx=(10,0))
+        self.right_outer = tk.Frame(self._body_frame, bg=BG_RIGHT, width=460,
+                                    highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
+        self.right_outer.pack(side='right', fill='y', padx=(12,0))
         self.right_outer.pack_propagate(False)
 
         self.lbl_right_title = tk.Label(
             self.right_outer,
             text='XAI: KLASIFIKASI & METRIK HRV',
-            font=('Segoe UI',12,'bold'),
-            bg=HEADER_BG, fg='white', padx=8, pady=10)
+            font=(UI_FONT,12,'bold'),
+            bg=HEADER_BG, fg='white', padx=8, pady=11)
         self.lbl_right_title.pack(fill='x')
 
         self.canvas_r   = tk.Canvas(self.right_outer, bg=BG_RIGHT, highlightthickness=0)
-        scrollbar_r     = tk.Scrollbar(self.right_outer, orient='vertical', command=self.canvas_r.yview)
+        scrollbar_r     = ttk.Scrollbar(self.right_outer, orient='vertical', command=self.canvas_r.yview,
+                                        style='IECG.Vertical.TScrollbar')
         self.canvas_r.configure(yscrollcommand=scrollbar_r.set)
         self.canvas_r.pack(side='left', fill='both', expand=True)
         scrollbar_r.pack(side='right', fill='y')
@@ -794,83 +904,99 @@ class ECGApp:
         self.rf_toro.bind('<Configure>', _cfg)
         self.rf_tya .bind('<Configure>', _cfg)
 
-        bottom = tk.Frame(root, bg='#EAECEE', pady=6)
+        BAR_BG = '#FFFFFF'
+        bottom = tk.Frame(root, bg=BAR_BG, pady=8,
+                          highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
         bottom.pack(fill='x', side='bottom')
 
-        row1 = tk.Frame(bottom, bg='#EAECEE')
+        row1 = tk.Frame(bottom, bg=BAR_BG)
         row1.pack(fill='x', padx=10)
 
         self.btn_start = self._big_btn(row1, '▶ Mulai Real-Time', self.cmd_start)
         self.btn_stop  = self._big_btn(row1, '■ Hentikan',        self.cmd_stop, state='disabled')
+        self.btn_stop.config(bg=BTN_OFF)
         self.btn_clear = self._big_btn(row1, '↺ Bersihkan',       self.cmd_clear)
-        tk.Frame(row1, width=8, bg='#EAECEE').pack(side='left')
+        tk.Frame(row1, width=8, bg=BAR_BG).pack(side='left')
         self._small_btn(row1, '💾 Ekspor Excel',             self.cmd_export)
         self._small_btn(row1, '🔌 Hubungkan ESP32',          self.cmd_esp32)
         self._small_btn(row1, '📂 Import Dataset CSV (Kaggle)', self.cmd_import_csv)
 
-        pf = tk.LabelFrame(row1, text='Profil Pasien (Acuan XAI)',
-                           font=('Segoe UI',9,'bold'), bg='#EAECEE', fg=TEXT_DARK)
+        pf = tk.LabelFrame(row1, text=' Profil Pasien (Acuan XAI) ',
+                           font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
+                           relief='flat', bd=0, labelanchor='nw',
+                           highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
         pf.pack(side='right', padx=10, fill='y')
         tk.Radiobutton(pf, text='Orang Biasa/Umum', variable=self.user_profile,
-                       value='umum', bg='#EAECEE', font=('Segoe UI',9)).pack(side='left', padx=4)
+                       value='umum', bg=BAR_BG, activebackground=BAR_BG, fg=TEXT_DARK,
+                       selectcolor='white', highlightthickness=0,
+                       font=(UI_FONT,9)).pack(side='left', padx=6, pady=2)
 
-        row2 = tk.Frame(bottom, bg='#EAECEE')
-        row2.pack(fill='x', padx=10, pady=(4,0))
+        row2 = tk.Frame(bottom, bg=BAR_BG)
+        row2.pack(fill='x', padx=10, pady=(6,0))
 
-        self.f_tog1 = tk.LabelFrame(row2, text='Toggle Grafik',
-                                    font=('Segoe UI',9,'bold'), bg='#EAECEE', fg=TEXT_DARK)
-        tk.Checkbutton(self.f_tog1, text='Puncak R (△)',
-           variable=self.show_rpeak_tab1, bg='#EAECEE',
-           font=('Segoe UI',9,'bold'), fg='#E74C3C',
-           command=self._on_toggle_tab1).pack(side='left', padx=4)
+        def _cb(parent, text, var, cmd, fg=TEXT_DARK, bold=False):
+            tk.Checkbutton(parent, text=text, variable=var, bg=BAR_BG, fg=fg,
+                           activebackground=BAR_BG, activeforeground=fg,
+                           selectcolor='white', highlightthickness=0,
+                           font=(UI_FONT,9,'bold') if bold else (UI_FONT,9),
+                           command=cmd).pack(side='left', padx=5, pady=1)
+
+        self.f_tog1 = tk.LabelFrame(row2, text=' Toggle Grafik ',
+                                    font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
+                                    relief='flat', bd=0,
+                                    highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
+        _cb(self.f_tog1, 'Puncak R (△)', self.show_rpeak_tab1, self._on_toggle_tab1,
+            fg=R_COLOR, bold=True)
         for txt, var in [('Sinyal EKG', self.show_ax1),
                          ('Distribusi R-R', self.show_ax2),
                          ('Tren HR (BPM)', self.show_ax3)]:
-            tk.Checkbutton(self.f_tog1, text=txt, variable=var, bg='#EAECEE',
-                           font=('Segoe UI',9), command=self._on_toggle_tab1).pack(side='left', padx=4)
+            _cb(self.f_tog1, txt, var, self._on_toggle_tab1)
 
-        self.f_tog2 = tk.LabelFrame(row2, text='Toggle Tahapan Filter',
-                                    font=('Segoe UI',9,'bold'), bg='#EAECEE', fg=TEXT_DARK)
+        self.f_tog2 = tk.LabelFrame(row2, text=' Toggle Tahapan Filter ',
+                                    font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
+                                    relief='flat', bd=0,
+                                    highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
         for i, txt in enumerate(['T0: Raw','T1: Notch','T2: Bandpass','T3: Mov.Avg','T4: Wavelet']):
-            tk.Checkbutton(self.f_tog2, text=txt, variable=self.t_vars[i], bg='#EAECEE',
-                           font=('Segoe UI',9), command=self._on_toggle_tab2).pack(side='left', padx=4)
+            _cb(self.f_tog2, txt, self.t_vars[i], self._on_toggle_tab2)
 
-        self.f_play = tk.Frame(bottom, bg='#D5D8DC')
+        PLAY_BG = '#EEF3FA'
+        self.f_play = tk.Frame(bottom, bg=PLAY_BG)
         tk.Label(self.f_play, text='  ◄► PLAYBACK (Dataset CSV)  ',
-                 font=('Segoe UI',10,'bold'), bg='#D5D8DC', fg=TEXT_DARK).pack(side='left', padx=8)
+                 font=(UI_FONT,10,'bold'), bg=PLAY_BG, fg=HEADER_BG).pack(side='left', padx=8, pady=4)
         self.lbl_play_pos = tk.Label(self.f_play, text='0.0 s',
-                                     font=('Segoe UI',10,'bold'),
-                                     bg='#D5D8DC', fg=BTN_ACCENT, width=8)
+                                     font=(UI_FONT,10,'bold'),
+                                     bg=PLAY_BG, fg=BTN_ACCENT, width=8)
         self.lbl_play_pos.pack(side='left')
         self.slider_play = tk.Scale(
             self.f_play, from_=0, to=100, orient='horizontal',
-            bg='#D5D8DC', activebackground=BTN_ACCENT,
+            bg=BTN_ACCENT, activebackground=BTN_HOVER, troughcolor='#D6DEEA',
+            sliderrelief='flat', bd=0, width=12, sliderlength=26,
             highlightthickness=0, length=900, showvalue=False,
             command=self._on_playback_scroll)
-        self.slider_play.pack(side='left', padx=6, pady=2, fill='x', expand=True)
+        self.slider_play.pack(side='left', padx=6, pady=6, fill='x', expand=True)
         self.lbl_play_end = tk.Label(self.f_play, text='— s',
-                                     font=('Segoe UI',9),
-                                     bg='#D5D8DC', fg='#7F8C8D', width=10)
+                                     font=(UI_FONT,9),
+                                     bg=PLAY_BG, fg=TEXT_MUTED, width=10)
         self.lbl_play_end.pack(side='left', padx=(0,8))
 
-        statusbar = tk.Frame(root, bg='#D5D8DC')
+        statusbar = tk.Frame(root, bg='#E8EEF7')
         statusbar.pack(fill='x', side='bottom')
 
         self.lbl_status = tk.Label(statusbar,
                                    text='Status: Sistem Siap  |  Pilih Profil → [▶ Mulai Real-Time]',
-                                   font=('Segoe UI',9), bg='#D5D8DC', fg=TEXT_DARK,
-                                   anchor='w', padx=10, pady=2)
+                                   font=(UI_FONT,9), bg='#E8EEF7', fg='#334155',
+                                   anchor='w', padx=12, pady=4)
         self.lbl_status.pack(fill='x', side='left', expand=True)
 
         self.btn_show_playback = tk.Button(
             statusbar, text='▶ Tampilkan Playback',
             command=self._toggle_playback_visibility,
-            font=('Segoe UI',8,'bold'),
-            bg='#95A5A6', fg='white',
+            font=(UI_FONT,8,'bold'),
+            bg=BTN_OFF, fg='white', disabledforeground='#E2E8F0',
             activebackground=BTN_ACCENT, activeforeground='white',
-            relief='flat', cursor='hand2', padx=8,
+            relief='flat', bd=0, cursor='hand2', padx=10, pady=2,
             state='disabled')
-        self.btn_show_playback.pack(side='right', padx=8, pady=2)
+        self.btn_show_playback.pack(side='right', padx=8, pady=3)
 
         self._on_tab_changed(None)
 
@@ -941,6 +1067,7 @@ class ECGApp:
         self.fig1.clf()
         self.ax1 = self.ax2 = self.ax3 = None
         self.ln_clean = self.ln_hr = self.sc_r = None
+        self._hr_hint = None
         active = [self.show_ax1.get(), self.show_ax2.get(), self.show_ax3.get()]
         n = sum(active)
         if n == 0: self.canvas1.draw(); return
@@ -951,35 +1078,44 @@ class ECGApp:
         if active[2]: ratios.append(1)
 
         gs = GridSpec(n, 1, figure=self.fig1, height_ratios=ratios, hspace=0.45)
-        self.fig1.subplots_adjust(left=0.07, right=0.97, top=0.95, bottom=0.07)
+        self.fig1.subplots_adjust(left=0.07, right=0.97, top=0.94, bottom=0.08)
 
         idx = 0
 
         if active[0]:
             self.ax1 = self.fig1.add_subplot(gs[idx]); idx += 1
             self._style_ax(self.ax1, f'Sinyal EKG Bersih (Wavelet) — {DISPLAY_WIN_SEC} detik', 'Amplitudo (mV)')
-            self.ln_clean, = self.ax1.plot([], [], color=LINE_CLN, lw=1.8, label='Sinyal Filtered (T4)')
+            self._sumbu_waktu(self.ax1)
+            self.ln_clean, = self.ax1.plot([], [], color=LINE_CLN, lw=1.4, label='Sinyal Filtered (T4)')
             # Scatter puncak R: menandai lokasi hasil algoritma Pan-Tompkins (Toro) di atas
             # sinyal bersih hasil pemfilteran (Tya) — di sinilah pekerjaan kedua mahasiswa bertemu.
-            self.sc_r = self.ax1.scatter([], [], c=R_COLOR, marker='^', s=60, zorder=5, label='Puncak R (Pan-Tompkins)')
+            self.sc_r = self.ax1.scatter([], [], c=R_COLOR, marker='^', s=55, zorder=5,
+                                         edgecolors='white', linewidths=0.8, label='Puncak R (Pan-Tompkins)')
             self.sc_r.set_visible(self.show_rpeak_tab1.get())
-            self.ax1.legend(loc='upper right', fontsize=8, facecolor=BG_PLOT)
+            self.ax1.legend(loc='upper right', fontsize=8, facecolor=BG_PLOT,
+                            edgecolor=BORDER_CLR, framealpha=0.95)
 
         if active[1]:
             self.ax2 = self.fig1.add_subplot(gs[idx]); idx += 1
             self._style_ax(self.ax2, 'Distribusi R-R Interval', 'Frekuensi')
-            self.ax2.set_xlabel('R-R Interval (ms)', fontsize=8, color=TEXT_DARK)
+            self.ax2.set_xlabel('R-R Interval (ms)', fontsize=8, color=TEXT_MUTED)
 
         if active[2]:
             self.ax3 = self.fig1.add_subplot(gs[idx])
             self._style_ax(self.ax3, 'Tren Heart Rate (BPM) — Real-Time', 'BPM')
-            self.ax3.set_xlabel('Waktu (detik)', fontsize=8, color=TEXT_DARK)
+            self.ax3.set_xlabel('Waktu (detik)', fontsize=8, color=TEXT_MUTED)
             self.ln_hr, = self.ax3.plot([], [], color=LINE_HR, lw=2)
+            # [UI v5] Rentang awal yang wajar + keterangan, agar grafik kosong tidak tampak rusak
+            self.ax3.set_xlim(0, 120); self.ax3.set_ylim(40, 120)
+            self._hr_hint = self.ax3.text(
+                0.5, 0.5, 'Tren HR diisi saat mode Real-Time (ESP32)',
+                transform=self.ax3.transAxes, ha='center', va='center',
+                fontsize=9, color=TEXT_MUTED, style='italic')
             # Garis bantu ambang klinis HR (60 dan 100 bpm) —
             # visualisasi langsung dari ambang yang dipakai Analyzer.analyze().
-            self.ax3.axhline(60,  color='#3498DB', alpha=0.6, ls='--', lw=1, label='60 bpm')
-            self.ax3.axhline(100, color='#E74C3C', alpha=0.6, ls='--', lw=1, label='100 bpm')
-            self.ax3.legend(fontsize=7, loc='upper right')
+            self.ax3.axhline(60,  color='#3B82F6', alpha=0.7, ls='--', lw=1, label='60 bpm')
+            self.ax3.axhline(100, color=R_COLOR,  alpha=0.7, ls='--', lw=1, label='100 bpm')
+            self.ax3.legend(fontsize=7, loc='upper right', edgecolor=BORDER_CLR, framealpha=0.95)
 
         self.canvas1.draw()
 
@@ -1011,7 +1147,8 @@ class ECGApp:
             ax = self.fig2.add_subplot(gs[0])
             self._style_ax(ax, titles[zoom_idx] + '   (Diperbesar — klik 2x pada grafik untuk kembali)', 'mV')
             ax.tick_params(labelsize=9)
-            ln, = ax.plot([], [], color=colors[zoom_idx], lw=1.6)
+            self._sumbu_waktu(ax)
+            ln, = ax.plot([], [], color=colors[zoom_idx], lw=1.4)
 
             self.axes_tab2  = [ax]
             self.lines_tab2 = [ln]
@@ -1025,7 +1162,7 @@ class ECGApp:
             self._tab2_zoom_idx = None
 
         gs = GridSpec(n, 1, figure=self.fig2, hspace=0.55)
-        self.fig2.subplots_adjust(left=0.07, right=0.94, top=0.95, bottom=0.07)
+        self.fig2.subplots_adjust(left=0.07, right=0.97, top=0.95, bottom=0.06)
 
         self.axes_tab2  = []
         self.lines_tab2 = []
@@ -1038,12 +1175,15 @@ class ECGApp:
                 ax = self.fig2.add_subplot(gs[idx])
                 self._style_ax(ax, titles[i], 'mV')
                 ax.tick_params(labelsize=7)
-                ln, = ax.plot([], [], color=colors[i], lw=1.2)
+                self._sumbu_waktu(ax, label=False)   # label sumbu hanya di grafik paling bawah
+                ln, = ax.plot([], [], color=colors[i], lw=1.1)
                 self.axes_tab2.append(ax)
                 self.lines_tab2.append(ln)
                 self._active_t.append(i)
                 self._axes_tab2_stage_map[ax] = i
                 idx += 1
+        if self.axes_tab2:
+            self.axes_tab2[-1].set_xlabel('Waktu dalam jendela (detik)', fontsize=8, color=TEXT_MUTED)
 
         self.canvas2.draw()
 
@@ -1069,16 +1209,19 @@ class ECGApp:
         rf = self.rf_toro
         pad = {'padx':10,'pady':3,'anchor':'w'}
 
-        def section(txt, bg='#EAECEE', fg=TEXT_DARK):
-            tk.Label(rf, text=txt, font=('Segoe UI',11,'bold'), bg=bg, fg=fg,
-                     padx=8, pady=6).pack(fill='x', pady=(8,3))
+        def section(txt, bg='#EEF2F7', fg=HEADER_BG):
+            # [UI v5] judul bagian rata kiri dengan strip aksen di sisi kiri
+            box = tk.Frame(rf, bg=bg); box.pack(fill='x', padx=10, pady=(12,4))
+            tk.Frame(box, bg=fg, width=4).pack(side='left', fill='y')
+            tk.Label(box, text=txt, font=(UI_FONT,10,'bold'), bg=bg, fg=fg,
+                     anchor='w', padx=10, pady=7).pack(side='left', fill='x', expand=True)
 
         def val_row(label_txt, attr_name):
             row = tk.Frame(rf, bg=BG_RIGHT); row.pack(fill='x', **pad)
-            tk.Label(row, text=label_txt+':', font=('Segoe UI',10,'bold'),
-                     bg=BG_RIGHT, fg='#7F8C8D', width=14, anchor='w').pack(side='left')
-            lbl = tk.Label(row, text='—', font=('Segoe UI',12,'bold'),
-                           bg='#F4F6F9', fg=BTN_ACCENT, width=14,
+            tk.Label(row, text=label_txt+':', font=(UI_FONT,10,'bold'),
+                     bg=BG_RIGHT, fg=TEXT_MUTED, width=14, anchor='w').pack(side='left')
+            lbl = tk.Label(row, text='—', font=(UI_FONT,12,'bold'),
+                           bg=ACCENT_SOFT, fg=BTN_ACCENT, width=14,
                            relief='flat', padx=6, pady=2)
             lbl.pack(side='left', padx=4)
             setattr(self, attr_name, lbl)
@@ -1093,40 +1236,41 @@ class ECGApp:
         val_row('Jml Detak',       'rv_nbeat')
         val_row('Durasi Jendela',  'rv_window')
 
-        section('⚠ VALIDITAS STATISTIK', bg='#FCF3CF', fg='#7D6608')
-        self.rv_validity = tk.Text(rf, height=4, font=('Segoe UI',9,'italic'),
-                                   bg='#FEFEF0', fg='#7D6608', wrap='word',
-                                   relief='flat', state='disabled', padx=8, pady=4)
+        section('⚠ VALIDITAS STATISTIK', bg='#FEF9E7', fg='#92400E')
+        self.rv_validity = tk.Text(rf, height=4, font=(UI_FONT,9,'italic'),
+                                   bg='#FFFBEB', fg='#92400E', wrap='word',
+                                   relief='flat', highlightthickness=1, highlightbackground='#FDE68A', highlightcolor='#FDE68A', state='disabled', padx=8, pady=4)
         self.rv_validity.pack(fill='x', padx=10, pady=3)
 
-        section('🤖 HASIL KLASIFIKASI XAI', bg='#D4E6F1', fg='#154360')
+        section('🤖 HASIL KLASIFIKASI XAI', bg='#EFF6FF', fg='#1E3A8A')
         self.rv_label = tk.Label(rf, text='Menunggu sinyal...',
-                                 font=('Segoe UI',13,'bold'), bg='#F4F6F9', fg=TEXT_DARK,
-                                 wraplength=420, justify='center', relief='flat', padx=8, pady=8)
+                                 font=(UI_FONT,13,'bold'), bg=ACCENT_SOFT, fg=TEXT_DARK,
+                                 wraplength=410, justify='center', relief='flat', padx=8, pady=10,
+                                 highlightthickness=1, highlightbackground='#BFDBFE', highlightcolor='#BFDBFE')
         self.rv_label.pack(fill='x', padx=10, pady=3)
         self.rv_skor = tk.Label(rf, text='Skor Kesesuaian: —',
-                                font=('Segoe UI',10,'bold'), bg=BG_RIGHT, fg='#7F8C8D')
+                                font=(UI_FONT,10,'bold'), bg=BG_RIGHT, fg=TEXT_MUTED)
         self.rv_skor.pack(anchor='w', padx=10, pady=2)
 
         section('🩺 PENJELASAN NARASI XAI')
         tk.Label(rf, text='Bagian 1 (metrik) ada di atas; rincian flag dan sumber acuan di kotak bawah.',
-                 font=('Segoe UI',9,'italic'), bg=BG_RIGHT, fg='#7F8C8D',
+                 font=(UI_FONT,9,'italic'), bg=BG_RIGHT, fg=TEXT_MUTED,
                  wraplength=420, justify='left').pack(fill='x', padx=10, pady=(0,4))
-        self.rv_naratif = tk.Text(rf, height=15, font=('Segoe UI',10),
-                                  bg='#F8F9F9', fg=TEXT_DARK, wrap='word',
-                                  relief='flat', state='disabled', padx=10, pady=8, spacing2=3)
+        self.rv_naratif = tk.Text(rf, height=15, font=(UI_FONT,10),
+                                  bg=SURFACE_ALT, fg=TEXT_DARK, wrap='word',
+                                  relief='flat', highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR, state='disabled', padx=10, pady=8, spacing2=3)
         self.rv_naratif.pack(fill='x', padx=10, pady=3)
         # Gaya teks untuk narasi terstruktur: h=judul bagian, b=label, ok/bad=kriteria, i=catatan
-        self.rv_naratif.tag_configure('h',   font=('Segoe UI',10,'bold'), foreground='#154360')
-        self.rv_naratif.tag_configure('b',   font=('Segoe UI',10,'bold'), foreground=TEXT_DARK)
-        self.rv_naratif.tag_configure('ok',  foreground='#1E8449')
-        self.rv_naratif.tag_configure('bad', foreground='#C0392B')
-        self.rv_naratif.tag_configure('i',   font=('Segoe UI',9,'italic'), foreground='#7F8C8D')
+        self.rv_naratif.tag_configure('h',   font=(UI_FONT,10,'bold'), foreground='#1E3A8A')
+        self.rv_naratif.tag_configure('b',   font=(UI_FONT,10,'bold'), foreground=TEXT_DARK)
+        self.rv_naratif.tag_configure('ok',  foreground=OK_CLR)
+        self.rv_naratif.tag_configure('bad', foreground=BAD_CLR)
+        self.rv_naratif.tag_configure('i',   font=(UI_FONT,9,'italic'), foreground=TEXT_MUTED)
 
-        section('⚠ FLAG KLINIS TERDETEKSI', bg='#FADBD8', fg='#78281F')
-        self.rv_flags = tk.Text(rf, height=6, font=('Segoe UI',9,'bold'),
-                                bg='#FEF9F9', fg=R_COLOR, wrap='word',
-                                relief='flat', state='disabled', padx=8, pady=4)
+        section('⚠ FLAG KLINIS TERDETEKSI', bg='#FEF2F2', fg='#991B1B')
+        self.rv_flags = tk.Text(rf, height=6, font=(UI_FONT,9,'bold'),
+                                bg='#FFF7F7', fg=BAD_CLR, wrap='word',
+                                relief='flat', highlightthickness=1, highlightbackground='#FECACA', highlightcolor='#FECACA', state='disabled', padx=8, pady=4)
         self.rv_flags.pack(fill='x', padx=10, pady=3)
 
     def _make_right_tya(self):
@@ -1134,19 +1278,22 @@ class ECGApp:
         # rujukannya, dan metrik kualitas sinyal (SNR/MSE/PRD) hasil kerja Tya.
         rf = self.rf_tya
 
-        def section(txt, bg='#EAECEE', fg=TEXT_DARK):
-            tk.Label(rf, text=txt, font=('Segoe UI',11,'bold'), bg=bg, fg=fg,
-                     padx=8, pady=6).pack(fill='x', pady=(8,3))
+        def section(txt, bg='#EEF2F7', fg=HEADER_BG):
+            # [UI v5] judul bagian rata kiri dengan strip aksen di sisi kiri
+            box = tk.Frame(rf, bg=bg); box.pack(fill='x', padx=10, pady=(12,4))
+            tk.Frame(box, bg=fg, width=4).pack(side='left', fill='y')
+            tk.Label(box, text=txt, font=(UI_FONT,10,'bold'), bg=bg, fg=fg,
+                     anchor='w', padx=10, pady=7).pack(side='left', fill='x', expand=True)
 
         def desc(title, body_txt, ref=''):
-            tk.Label(rf, text=title, font=('Segoe UI',10,'bold'),
+            tk.Label(rf, text=title, font=(UI_FONT,10,'bold'),
                      bg=BG_RIGHT, fg=BTN_ACCENT, anchor='w').pack(fill='x', padx=10, pady=(8,0))
-            tk.Label(rf, text=body_txt, font=('Segoe UI',9),
+            tk.Label(rf, text=body_txt, font=(UI_FONT,9),
                      bg=BG_RIGHT, fg=TEXT_DARK, anchor='w',
                      justify='left', wraplength=420).pack(fill='x', padx=14, pady=2)
             if ref:
-                tk.Label(rf, text=f'📚 Ref: {ref}', font=('Segoe UI',8,'italic'),
-                         bg=BG_RIGHT, fg='#7F8C8D',
+                tk.Label(rf, text=f'📚 Ref: {ref}', font=(UI_FONT,8,'italic'),
+                         bg=BG_RIGHT, fg=TEXT_MUTED,
                          wraplength=420, justify='left').pack(fill='x', padx=14, pady=(0,4))
 
         section('🛠 TAHAPAN PEMFILTERAN SINYAL')
@@ -1163,14 +1310,14 @@ class ECGApp:
              'Denoising halus dengan Daubechies-4 (db4), level 4.',
              'Mallat S (1989). A Theory for Multiresolution Signal Decomposition. IEEE TPAMI.')
 
-        section('📊 METRIK KUALITAS SINYAL (Realtime)', bg='#D4EFDF', fg='#145A32')
+        section('📊 METRIK KUALITAS SINYAL (Realtime)', bg='#F0FDF4', fg='#166534')
 
         def mrow(lbl, attr):
             row = tk.Frame(rf, bg=BG_RIGHT); row.pack(fill='x', padx=10, pady=3)
-            tk.Label(row, text=lbl+':', font=('Segoe UI',10,'bold'),
-                     bg=BG_RIGHT, fg='#7F8C8D', width=22, anchor='w').pack(side='left')
-            lv = tk.Label(row, text='—', font=('Segoe UI',12,'bold'),
-                          bg='#F4F6F9', fg='#145A32', width=12, relief='flat', padx=6, pady=2)
+            tk.Label(row, text=lbl+':', font=(UI_FONT,10,'bold'),
+                     bg=BG_RIGHT, fg=TEXT_MUTED, width=22, anchor='w').pack(side='left')
+            lv = tk.Label(row, text='—', font=(UI_FONT,12,'bold'),
+                          bg='#F0FDF4', fg='#166534', width=12, relief='flat', padx=6, pady=2)
             lv.pack(side='left', padx=4)
             setattr(self, attr, lv)
 
@@ -1182,8 +1329,8 @@ class ECGApp:
 
         section('📚 REFERENSI FILTER')
         ref_txt = '\n'.join([f"• [{k}]: {v}" for k,v in REFERENCES.items()])
-        txt = tk.Text(rf, height=12, font=('Segoe UI',8), bg='#F8F9F9', fg='#5D6D7E',
-                      wrap='word', relief='flat', state='normal', padx=8, pady=6)
+        txt = tk.Text(rf, height=12, font=(UI_FONT,8), bg=SURFACE_ALT, fg='#475569',
+                      wrap='word', relief='flat', highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR, state='normal', padx=8, pady=6)
         txt.insert('end', ref_txt)
         txt.config(state='disabled')
         txt.pack(fill='x', padx=10, pady=3)
@@ -1191,24 +1338,39 @@ class ECGApp:
     def _style_ax(self, ax, title, ylabel):
         # Fungsi bantu styling grafik (murni tampilan, tidak memengaruhi algoritma).
         ax.set_facecolor(BG_PLOT)
-        ax.set_title(title, fontsize=9, fontweight='bold', color=TEXT_DARK, pad=6)
-        ax.set_ylabel(ylabel, fontsize=8, color=TEXT_DARK)
-        ax.tick_params(labelsize=8, colors=TEXT_DARK)
-        ax.grid(True, alpha=0.6, color=GRID_CLR, lw=0.6)
-        for sp in ax.spines.values(): sp.set_edgecolor('#BDC3C7'); sp.set_linewidth(1)
+        ax.set_title(title, fontsize=10, fontweight='bold', color=HEADER_BG, pad=7)
+        ax.set_ylabel(ylabel, fontsize=8, color=TEXT_MUTED)
+        ax.tick_params(labelsize=8, colors=TEXT_MUTED, length=3)
+        ax.grid(True, color=GRID_CLR, lw=0.7)
+        ax.set_axisbelow(True)
+        for nm, sp in ax.spines.items():
+            sp.set_edgecolor(BORDER_CLR); sp.set_linewidth(1)
+            if nm in ('top', 'right'): sp.set_visible(False)
+
+    def _sumbu_waktu(self, ax, label=True):
+        # [UI v5] Sumbu-x grafik sinyal ditampilkan dalam DETIK (indeks sampel / FS).
+        # Data yang digambar tetap indeks sampel; hanya label angka sumbu yang dikonversi.
+        from matplotlib.ticker import FuncFormatter, MultipleLocator
+        ax.xaxis.set_major_locator(MultipleLocator(FS))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _p: f'{v/FS:.0f}'))
+        if label:
+            ax.set_xlabel('Waktu dalam jendela (detik)', fontsize=8, color=TEXT_MUTED)
 
     def _big_btn(self, parent, text, cmd, state='normal'):
         btn = tk.Button(parent, text=text, command=cmd,
-                        font=('Segoe UI',10,'bold'), bg=BTN_ACCENT, fg='white',
+                        font=(UI_FONT,10,'bold'), bg=BTN_ACCENT, fg='white',
                         activebackground=BTN_HOVER, activeforeground='white',
-                        relief='flat', width=16, state=state, cursor='hand2')
+                        disabledforeground='#E2E8F0',
+                        relief='flat', bd=0, highlightthickness=0, width=16, pady=6,
+                        state=state, cursor='hand2')
         btn.pack(side='left', padx=4, pady=4)
         return btn
 
     def _small_btn(self, parent, text, cmd):
         tk.Button(parent, text=text, command=cmd,
-                  font=('Segoe UI',9,'bold'), bg='#BDC3C7', fg=TEXT_DARK,
-                  activebackground='#A6ACAF', relief='flat', width=28,
+                  font=(UI_FONT,9,'bold'), bg=BTN_SECOND, fg=HEADER_BG,
+                  activebackground='#D6E0EF', activeforeground=HEADER_BG,
+                  relief='flat', bd=0, highlightthickness=0, width=28, pady=7,
                   cursor='hand2').pack(side='left', padx=4, pady=4)
 
     def cmd_start(self):
@@ -1241,8 +1403,8 @@ class ECGApp:
             self._set_status(f'▶ ESP32 | Profil: {self.user_profile.get().upper()}')
 
         self.running = True
-        self.btn_start.config(state='disabled', bg='#7F8C8D')
-        self.btn_stop .config(state='normal',   bg='#E74C3C')
+        self.btn_start.config(state='disabled', bg=BTN_OFF)
+        self.btn_stop .config(state='normal',   bg=R_COLOR)
         self._rt_job = self.root.after(RT_INTERVAL_MS, self._rt_tick)
 
     def _update_elapsed(self, detik=None):
@@ -1274,7 +1436,7 @@ class ECGApp:
             except Exception: pass
             self._rt_job = None
         self.btn_start.config(state='normal',   bg=BTN_ACCENT)
-        self.btn_stop .config(state='disabled', bg='#7F8C8D')
+        self.btn_stop .config(state='disabled', bg=BTN_OFF)
         self._set_status('■ Dihentikan | Data siap diekspor.')
 
     def cmd_clear(self):
@@ -1291,7 +1453,7 @@ class ECGApp:
         self.dataset_sig = None; self.mode = 'esp32'
         self._update_elapsed(0)
         self._close_playback()
-        self.btn_show_playback.config(state='disabled', bg='#95A5A6', text='▶ Tampilkan Playback')
+        self.btn_show_playback.config(state='disabled', bg=BTN_OFF, text='▶ Tampilkan Playback')
         self._rebuild_tab1(); self._rebuild_tab2()
         self._reset_right_panel()
         self._set_status('↺ Sistem dibersihkan.')
@@ -1350,7 +1512,7 @@ class ECGApp:
 
             self.f_play.pack(fill='x', padx=10, pady=(2,0))
 
-            self.btn_show_playback.config(state='normal', bg='#E74C3C', text='✕ Tutup Playback')
+            self.btn_show_playback.config(state='normal', bg=R_COLOR, text='✕ Tutup Playback')
 
             sumber_txt = 'Hasil Ekspor I-ECG (.xlsx)' if is_excel else 'CSV Kaggle/PhysioNet'
             self._set_status(
@@ -1426,28 +1588,29 @@ class ECGApp:
         pop.title('Koneksi ESP32'); pop.geometry('400x200')
         pop.configure(bg=BG_MAIN); pop.grab_set()
         tk.Label(pop, text='Hubungkan ESP32 / AD8232',
-                 font=('Segoe UI',11,'bold'), bg=BG_MAIN).pack(pady=(14,4))
+                 font=(UI_FONT,11,'bold'), bg=BG_MAIN, fg=HEADER_BG).pack(pady=(14,4))
         ports = [p.device for p in serial.tools.list_ports.comports()] or ['(tidak ada)']
         sel = tk.StringVar(value=ports[0])
-        tk.Label(pop, text='Port COM:', font=('Segoe UI',9), bg=BG_MAIN).pack()
+        tk.Label(pop, text='Port COM:', font=(UI_FONT,9), bg=BG_MAIN).pack()
         tk.OptionMenu(pop, sel, *ports).pack(pady=4)
-        res = tk.Label(pop, text='', font=('Segoe UI',9,'bold'), bg=BG_MAIN); res.pack(pady=4)
+        res = tk.Label(pop, text='', font=(UI_FONT,9,'bold'), bg=BG_MAIN); res.pack(pady=4)
         def do_conn():
-            res.config(text='Menghubungkan...', fg='#F39C12'); pop.update()
+            res.config(text='Menghubungkan...', fg=WARN_CLR); pop.update()
             # Tutup koneksi ESP32 lama (bila ada) agar port tidak terkunci & thread lama berhenti
             if isinstance(self.source, ESP32Reader):
                 self.source.stop()
             rd = ESP32Reader(port=sel.get())
             if rd.connect():
                 rd.start(); self.source=rd; self.mode='esp32'
-                res.config(text=f'✓ Terhubung: {sel.get()}', fg='#27AE60')
+                res.config(text=f'✓ Terhubung: {sel.get()}', fg=OK_CLR)
                 self._set_status(f'🔌 ESP32 terhubung: {sel.get()}')
                 pop.after(1500, pop.destroy)
             else:
-                res.config(text='✗ Gagal — cek kabel & port (tutup Serial Monitor Arduino)', fg='#E74C3C')
+                res.config(text='✗ Gagal — cek kabel & port (tutup Serial Monitor Arduino)', fg=BAD_CLR)
         tk.Button(pop,text='Hubungkan',command=do_conn,
-                  font=('Segoe UI',10,'bold'),bg='#27AE60',fg='white',
-                  relief='flat',width=16).pack(pady=4)
+                  font=(UI_FONT,10,'bold'),bg=BTN_ACCENT,fg='white',
+                  activebackground=BTN_HOVER, activeforeground='white',
+                  relief='flat',bd=0,width=16,pady=5,cursor='hand2').pack(pady=4)
 
     def _on_playback_scroll(self, val):
         # Dipanggil saat slider playback digeser: memindahkan posisi baca dataset
@@ -1469,7 +1632,7 @@ class ECGApp:
         if self.mode == 'playback':
             self.mode = 'esp32'
         if self.dataset_sig is not None:
-            self.btn_show_playback.config(state='normal', bg='#95A5A6', text='▶ Tampilkan Playback')
+            self.btn_show_playback.config(state='normal', bg=BTN_OFF, text='▶ Tampilkan Playback')
 
     def _reopen_playback(self):
         if self.dataset_sig is None:
@@ -1491,7 +1654,7 @@ class ECGApp:
         self.f_play.pack(fill='x', padx=10, pady=(2,0))
         self._render_playback_frame(idx)
         self._set_status('📂 Playback ditampilkan kembali dari posisi terakhir.')
-        self.btn_show_playback.config(state='normal', bg='#E74C3C', text='✕ Tutup Playback')
+        self.btn_show_playback.config(state='normal', bg=R_COLOR, text='✕ Tutup Playback')
 
     def _render_playback_frame(self, start_idx):
         # Mengambil potongan sinyal dataset pada posisi start_idx untuk jendela tampilan
@@ -1522,8 +1685,15 @@ class ECGApp:
             else None
         )
         self.active_hrv_mode = hrv_mode
+        # [v5b] Status bar selalu mengikuti posisi slider (sebelumnya hanya diperbarui saat < 60 dtk,
+        #       sehingga pesan '... mulai detik ke-60' tertinggal setelah slider digeser).
+        pos_txt = f'Playback {start_idx/FS:.1f}–{end_idx/FS:.1f} dtk'
         if hrv_mode == 'belum_cukup':
-            self._set_status(f'Playback {hrv_win_sec:.0f} dtk — HRV dihitung mulai detik ke-{FAST_HRV_WIN_SEC}')
+            self._set_status(f'{pos_txt} — HRV dihitung mulai detik ke-{FAST_HRV_WIN_SEC}')
+        elif hrv_mode == 'ultra_short':
+            self._set_status(f'{pos_txt} — HRV ultra-short-term, jendela {FAST_HRV_WIN_SEC} dtk (estimasi awal)')
+        else:
+            self._set_status(f'{pos_txt} — HRV short-term, jendela {STANDARD_HRV_WIN_SEC} dtk')
         self._process_and_draw(
             disp=disp,
             hrv_raw=hrv_raw,
@@ -1662,7 +1832,7 @@ class ECGApp:
             self.ln_clean.set_data(x, clean_disp)
             self.ax1.set_title(
                 f'Sinyal EKG Bersih (Wavelet) — {len(disp)/FS:.0f} detik',
-                fontsize=9, fontweight='bold', color=TEXT_DARK, pad=6)
+                fontsize=10, fontweight='bold', color=HEADER_BG, pad=7)
             if self.sc_r:
                 if self.show_rpeak_tab1.get() and len(peaks_disp):
                     self.sc_r.set_offsets(np.column_stack([peaks_disp, clean_disp[peaks_disp]]))
@@ -1683,15 +1853,16 @@ class ECGApp:
             )
             self.ax2.cla()
             self._style_ax(self.ax2, f'Distribusi R-R Interval — {mode_label}', 'Frekuensi')
-            self.ax2.set_xlabel('R-R Interval (ms)', fontsize=8, color=TEXT_DARK)
+            self.ax2.set_xlabel('R-R Interval (ms)', fontsize=8, color=TEXT_MUTED)
             rr = info['rr_ms']
             self.ax2.hist(rr, bins=min(15,len(rr)), color=LINE_RR, alpha=0.85, ec='white', lw=0.7)
             self.ax2.axvline(np.mean(rr), color=R_COLOR, ls='--', lw=1.5,
                              label=f'Mean={np.mean(rr):.0f} ms')
-            self.ax2.legend(fontsize=8)
+            self.ax2.legend(fontsize=8, edgecolor=BORDER_CLR, framealpha=0.95)
 
         if self.ax3 and self.ln_hr and is_realtime and not skip_hrv and feats:
             elapsed = round(time.time()-self.t_start, 1)
+            if self._hr_hint is not None: self._hr_hint.set_visible(False)
             self.hr_history.append(feats['HR'])
             self.t_history .append(elapsed)
             self.ln_hr.set_data(np.array(self.t_history), np.array(self.hr_history))
@@ -1739,13 +1910,13 @@ class ECGApp:
         self._set_text(self.rv_validity, info['validity'])
         lbl = info['label']
         if 'RENTANG OPERASIONAL' in lbl or 'NORMAL' in lbl:
-            clr = '#27AE60'   # hijau — parameter baik
+            clr = OK_CLR      # hijau — parameter baik
         elif 'PERINGATAN' in lbl or 'KELAINAN' in lbl or 'EVALUASI KESEHATAN' in lbl:
-            clr = '#C0392B'   # merah — perlu perhatian
+            clr = BAD_CLR     # merah — perlu perhatian
         elif 'ESTIMASI AWAL' in lbl:
-            clr = '#D68910'   # oranye-emas — estimasi, belum cukup durasi
+            clr = WARN_CLR    # oranye-emas — estimasi, belum cukup durasi
         else:
-            clr = '#E67E22'   # oranye — batas/observasi
+            clr = OBS_CLR     # oranye — batas/observasi
         self.rv_label.config(text=lbl, fg=clr)
         skor_txt = f"Skor Kesesuaian: {info['pct']:.1f}%"
         if info['flags'] and info['pct'] >= 75:
@@ -1828,7 +1999,13 @@ class ECGApp:
 
 if __name__ == '__main__':
     root = tk.Tk()
-    root.state('zoomed')
+    try:   # ikon jendela (ikut terbawa di installer .exe; saat dijalankan dari kode diambil dari installer/)
+        import sys
+        _base = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+        for _ico in (os.path.join(_base, 'iecg.ico'), os.path.join(_base, '..', 'installer', 'iecg.ico')):
+            if os.path.exists(_ico): root.iconbitmap(_ico); break
+    except Exception: pass
+    _maksimalkan(root)
     try:
         import ctypes; ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except: pass

@@ -1,0 +1,67 @@
+# Membangun installer Windows (I-ECG-Setup.exe) dan menerbitkannya di GitHub Releases.
+# Cara rilis versi baru:
+#   - buat tag versi lalu push:   git tag v1.0.1 && git push origin v1.0.1
+#   - atau: tab Actions -> "Rilis installer Windows" -> Run workflow -> isi versi (mis. 1.0.1)
+name: Rilis installer Windows
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Nomor versi tanpa awalan v (mis. 1.0.1)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Tentukan versi
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          V="${V#v}"
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "Versi: $V"
+
+      - name: Pasang dependensi
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-build.txt
+
+      - name: Bangun aplikasi (PyInstaller)
+        run: pyinstaller installer/iecg.spec --noconfirm
+
+      - name: Uji cepat modul inti
+        shell: bash
+        run: python -c "import sys; sys.path.insert(0,'src'); import matplotlib; matplotlib.use('Agg'); import ecg_app as a, numpy as np; print('FS', a.FS, a.PanTompkins().mode)"
+
+      - name: Bangun installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DAppVersion=$env:VERSION" installer\iecg.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Terbitkan rilis
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: I-ECG v${{ env.VERSION }}
+          files: installer/Output/I-ECG-Setup.exe
+          generate_release_notes: true
+          make_latest: true
