@@ -10,7 +10,7 @@
 
 [Setup]
 AppId={{6C1F7E2A-3B4D-4E8F-9A21-5D7C0B9E1F42}
-AppName=I-ECG (Explainable ECG System)
+AppName=I-ECG (Intelligent ECG System)
 AppVersion={#AppVersion}
 AppVerName=I-ECG {#AppVersion}
 AppPublisher=Teknik Elektro Universitas Negeri Semarang
@@ -26,7 +26,7 @@ OutputDir=Output
 OutputBaseFilename=I-ECG-Setup
 SetupIconFile=iecg.ico
 UninstallDisplayIcon={app}\I-ECG.exe
-UninstallDisplayName=I-ECG (Explainable ECG System)
+UninstallDisplayName=I-ECG (Intelligent ECG System)
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
