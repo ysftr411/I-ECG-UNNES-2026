@@ -17,6 +17,8 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.gridspec import GridSpec
 import tkinter as tk
+from tkinter import font as tkfont
+from PIL import Image, ImageDraw, ImageTk
 from tkinter import messagebox, ttk, filedialog, simpledialog
 import pandas as pd
 import time
@@ -725,6 +727,151 @@ class Analyzer:
 #   Tab 1 'Dashboard Real-Time & XAI'      -> menonjolkan hasil kerja Toro
 #   Tab 2 'Dashboard Tahapan Filter'       -> menonjolkan hasil kerja Tya
 # ================================================================
+# ================================================================
+# WIDGET TAMPILAN (sudut membulat) — murni tampilan, tidak berkaitan dengan algoritma.
+# Bentuk digambar dengan Pillow 4x lebih besar lalu diperkecil agar tepinya halus,
+# karena Tkinter tidak menyediakan sudut membulat.
+# ================================================================
+_CACHE_GAMBAR = {}
+
+def _kotak_bulat(w, h, r, isi, latar, garis=None, atas_saja=False):
+    """Gambar persegi panjang bersudut bulat (PhotoImage). atas_saja=True: hanya sudut atas."""
+    kunci = (w, h, r, isi, latar, garis, atas_saja)
+    if kunci not in _CACHE_GAMBAR:
+        k  = 4
+        im = Image.new('RGB', (w*k, h*k), latar)
+        ImageDraw.Draw(im).rounded_rectangle(
+            (0, 0, w*k-1, h*k-1), r*k, fill=isi, outline=garis, width=k if garis else 0,
+            corners=(True, True, not atas_saja, not atas_saja))
+        _CACHE_GAMBAR[kunci] = ImageTk.PhotoImage(im.resize((w, h), Image.LANCZOS))
+    return _CACHE_GAMBAR[kunci]
+
+def _gambar_centang(aktif, warna, latar, bulat=False, n=16):
+    """Kotak centang (atau tombol radio bila bulat=True) untuk toggle grafik dan profil."""
+    kunci = ('centang', aktif, warna, latar, bulat, n)
+    if kunci not in _CACHE_GAMBAR:
+        k  = 4; m = n*k
+        im = Image.new('RGB', (m + 6*k, m), latar)     # 6 px di kanan = jarak ke teks
+        d  = ImageDraw.Draw(im)
+        d.rounded_rectangle((0, 0, m-1, m-1), m//2 if bulat else 4*k,
+                            fill=warna if aktif else 'white',
+                            outline=warna if aktif else '#94A3B8', width=int(1.5*k))
+        if aktif and bulat:
+            d.ellipse((m*0.32, m*0.32, m*0.68, m*0.68), fill='white')
+        elif aktif:
+            d.line([(m*0.25, m*0.52), (m*0.43, m*0.70), (m*0.76, m*0.32)],
+                   fill='white', width=2*k, joint='curve')
+        _CACHE_GAMBAR[kunci] = ImageTk.PhotoImage(im.resize((n+6, n), Image.LANCZOS))
+    return _CACHE_GAMBAR[kunci]
+
+
+class TombolBulat(tk.Canvas):
+    """Tombol bersudut bulat. Pemakaian config(text=, bg=, state=) sama seperti tk.Button."""
+    def __init__(self, parent, text, command, font, bg, fg='white', hover=None,
+                 lebar=None, padx=16, pady=8, r=8, state='normal'):
+        super().__init__(parent, bg=parent['bg'], highlightthickness=0, bd=0, takefocus=1)
+        self._teks, self._cmd, self._font = text, command, tkfont.Font(font=font)
+        self._isi, self._fg, self._hover  = bg, fg, hover
+        self._lebar, self._padx, self._r  = lebar, padx, r
+        self._tinggi = self._font.metrics('linespace') + 2*pady
+        self._state, self._di_atas = state, False
+        self.bind('<Enter>',           lambda e: self._sorot(True))
+        self.bind('<Leave>',           lambda e: self._sorot(False))
+        self.bind('<ButtonRelease-1>', self._klik)
+        self.bind('<space>',           lambda e: self.invoke())
+        self.bind('<Return>',          lambda e: self.invoke())
+        self.bind('<FocusIn>',         lambda e: self._gambar())
+        self.bind('<FocusOut>',        lambda e: self._gambar())
+        self._gambar()
+
+    def _gambar(self):
+        w = max(self._lebar or 0, self._font.measure(self._teks) + 2*self._padx)
+        h = self._tinggi
+        aktif = self._state != 'disabled'
+        isi   = self._hover if (self._di_atas and aktif and self._hover) else self._isi
+        fokus = '#93C5FD' if self.focus_get() is self and aktif else None
+        super().configure(width=w, height=h, cursor='hand2' if aktif else 'arrow')
+        self.delete('all')
+        self.create_image(0, 0, anchor='nw',
+                          image=_kotak_bulat(w, h, self._r, isi, self['bg'], fokus))
+        self.create_text(w//2, h//2, text=self._teks, font=self._font,
+                         fill=self._fg if aktif else '#F1F5F9')
+
+    def _sorot(self, di_atas):
+        self._di_atas = di_atas; self._gambar()
+
+    def _klik(self, e):
+        if 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height(): self.invoke()
+
+    def invoke(self):
+        if self._state != 'disabled': self._cmd()
+
+    def config(self, text=None, bg=None, state=None):
+        if text  is not None: self._teks  = text
+        if bg    is not None:
+            self._isi   = bg
+            self._hover = {BTN_ACCENT: BTN_HOVER, R_COLOR: BAD_CLR, BTN_OFF: TEXT_MUTED}.get(bg, self._hover)
+        if state is not None: self._state = state
+        self._gambar()
+
+
+class SliderPlayback(tk.Canvas):
+    """
+    Slider posisi playback: lintasan tipis, bagian yang sudah dilewati berwarna aksen, pegangan bulat.
+    Klik di lintasan = lompat ke posisi itu; tombol panah kiri/kanan = geser 1 detik.
+    """
+    TINGGI = 26; R_PEGANG = 9
+
+    def __init__(self, parent, command):
+        super().__init__(parent, height=self.TINGGI, width=300, bg=parent['bg'],
+                         highlightthickness=0, bd=0, cursor='hand2', takefocus=1)
+        self._cmd, self._min, self._maks, self._nilai = command, 0, 100, 0
+        self._job = None; self._foto = None
+        self.bind('<Configure>', lambda e: self._gambar())
+        self.bind('<Button-1>',  self._geser)
+        self.bind('<B1-Motion>', self._geser)
+        self.bind('<Left>',      lambda e: self._ubah(self._nilai - FS))
+        self.bind('<Right>',     lambda e: self._ubah(self._nilai + FS))
+
+    def config(self, from_=None, to=None):
+        if from_ is not None: self._min  = from_
+        if to    is not None: self._maks = to
+        self.set(self._nilai)
+
+    def get(self): return self._nilai
+
+    def set(self, nilai):
+        self._nilai = int(min(max(nilai, self._min), self._maks))
+        self._gambar()
+
+    def _geser(self, e):
+        self.focus_set()
+        ruang = max(1, self.winfo_width() - 2*self.R_PEGANG)
+        self._ubah(self._min + (e.x - self.R_PEGANG)/ruang*(self._maks - self._min))
+
+    def _ubah(self, nilai):
+        self.set(nilai)
+        # Perintah dijalankan saat antrean event kosong, sehingga geseran cepat tidak menumpuk
+        if self._job is None: self._job = self.after_idle(self._jalankan)
+
+    def _jalankan(self):
+        self._job = None; self._cmd(self._nilai)
+
+    def _gambar(self):
+        w, h, k, r = self.winfo_width(), self.TINGGI, 4, self.R_PEGANG
+        if w < 4*r: return
+        rentang = self._maks - self._min
+        x  = r + (w - 2*r)*((self._nilai - self._min)/rentang if rentang > 0 else 0)
+        im = Image.new('RGB', (w*k, h*k), self['bg'])
+        d  = ImageDraw.Draw(im); yc = h*k/2
+        d.rounded_rectangle((r*k, yc-3*k, (w-r)*k, yc+3*k), 3*k, fill='#D6DEEA')
+        d.rounded_rectangle((r*k, yc-3*k, max(x, r+6)*k, yc+3*k), 3*k, fill=BTN_ACCENT)
+        d.ellipse(((x-r)*k, yc-r*k, (x+r)*k-1, yc+r*k-1), fill='white', outline=BTN_ACCENT, width=3*k)
+        self._foto = ImageTk.PhotoImage(im.resize((w, h), Image.BILINEAR))
+        self.delete('all')
+        self.create_image(0, 0, anchor='nw', image=self._foto)
+
+
 def _maksimalkan(root):
     """Buka jendela dalam ukuran penuh (Windows: 'zoomed'; Linux: atribut -zoomed)."""
     try: root.state('zoomed')
@@ -804,28 +951,27 @@ class ECGApp:
                  text=' INTELLIGENT ECG SYSTEM  ·  UNNES 2026',
                  font=(UI_FONT,10,'bold'), bg=HEADER_BG, fg='#93C5FD').pack(side='left', pady=8)
 
-        self.btn_toggle_panel = tk.Button(
-            tbar,
-            text='◀ Sembunyikan Panel',
-            font=(UI_FONT,9,'bold'),
-            bg=HEADER_BG2, fg='#E2E8F0',
-            activebackground='#1E3A66', activeforeground='white',
-            relief='flat', bd=0, cursor='hand2', padx=14, pady=4,
-            highlightthickness=0,
-            command=self._toggle_panel_kanan)
-        self.btn_toggle_panel.pack(side='right', padx=12, pady=10)
+        self.btn_toggle_panel = TombolBulat(
+            tbar, '◀ Sembunyikan Panel', self._toggle_panel_kanan,
+            font=(UI_FONT,9,'bold'), bg=HEADER_BG2, fg='#E2E8F0', hover='#1E3A66',
+            padx=14, pady=7)
+        self.btn_toggle_panel.pack(side='right', padx=12)
 
         # Penghitung durasi perekaman (detik berlalu sejak tombol Mulai ditekan)
         self.lbl_elapsed = tk.Label(
             tbar, text='⏱ Durasi: 00:00 (0 dtk)',
-            font=(UI_FONT,10,'bold'), bg=HEADER_BG2, fg='#4ADE80', padx=14, pady=4)
-        self.lbl_elapsed.pack(side='right', padx=4, pady=10)
+            font=(UI_FONT,10,'bold'), bg=HEADER_BG, fg='#4ADE80', bd=0, compound='center')
+        _f = tkfont.Font(font=(UI_FONT,10,'bold'))
+        self.lbl_elapsed.config(image=_kotak_bulat(
+            _f.measure('⏱ Durasi: 000:00 (00000 dtk)') + 20, _f.metrics('linespace') + 13, 8,
+            HEADER_BG2, HEADER_BG))
+        self.lbl_elapsed.pack(side='right', padx=4)
 
         # Garis aksen tipis di bawah header (identitas visual website)
         tk.Frame(root, bg=BTN_ACCENT, height=3).pack(fill='x', side='top')
 
         self._body_frame = tk.Frame(root, bg=BG_MAIN)
-        self._body_frame.pack(fill='both', expand=True, padx=12, pady=(10,0))
+        # (di-pack paling akhir di _build_ui, agar tombol bawah tidak terpotong di layar laptop kecil)
 
         self._left_frame = tk.Frame(self._body_frame, bg=BG_MAIN)
         self._left_frame.pack(side='left', fill='both', expand=True)
@@ -833,17 +979,27 @@ class ECGApp:
         style = ttk.Style()
         style.theme_use('default')
         style.configure('TNotebook', background=BG_MAIN, borderwidth=0, tabmargins=[0,0,0,0])
+        # Tab bersudut atas bulat: latar tab diganti gambar yang direntangkan (border=10)
+        tab_img = lambda isi: _kotak_bulat(40, 30, 9, isi, BG_MAIN, atas_saja=True)
+        style.element_create('IECG.tab', 'image', tab_img('#E2E8F0'),
+                             ('selected', tab_img(BTN_ACCENT)), ('active', tab_img('#CBD5E1')),
+                             border=10, padding=0, sticky='nswe')
+        style.layout('TNotebook.Tab', [('IECG.tab', {'sticky':'nswe', 'children':
+                     [('Notebook.padding', {'sticky':'nswe', 'children':
+                     [('Notebook.label', {'sticky':''})]})]})])
         style.configure('TNotebook.Tab', padding=[18,8],
-                        font=(UI_FONT,10,'bold'),
-                        background='#E2E8F0', foreground='#334155',
-                        borderwidth=0, focuscolor=BG_MAIN)
+                        font=(UI_FONT,10,'bold'), background=BG_MAIN, foreground='#334155',
+                        borderwidth=0)
         style.map('TNotebook.Tab',
                   background=[('selected', BTN_ACCENT), ('active', '#CBD5E1')],
                   foreground=[('selected','white')],
                   expand=[('selected', [0,0,0,0])])
+        # Scrollbar tipis tanpa tombol panah
+        style.layout('IECG.Vertical.TScrollbar', [('Vertical.Scrollbar.trough', {'sticky':'ns',
+                     'children': [('Vertical.Scrollbar.thumb', {'expand':'1', 'sticky':'nswe'})]})])
         style.configure('IECG.Vertical.TScrollbar', background='#CBD5E1',
-                        troughcolor=SURFACE_ALT, borderwidth=0, arrowsize=12,
-                        arrowcolor=TEXT_MUTED)
+                        troughcolor=SURFACE_ALT, borderwidth=0, relief='flat', arrowsize=9, width=9)
+        style.map('IECG.Vertical.TScrollbar', background=[('active', BTN_OFF)])
 
         self.notebook = ttk.Notebook(self._left_frame)
         self.notebook.pack(fill='both', expand=True)
@@ -866,10 +1022,15 @@ class ECGApp:
         self.canvas2.get_tk_widget().configure(bg=BG_PLOT, highlightthickness=0)
         self.canvas2.get_tk_widget().pack(fill='both', expand=True)
         self.fig2.canvas.mpl_connect('button_press_event', self._on_tab2_click)
+        # Jarak antar-grafik dihitung ulang saat ukuran jendela berubah
+        self.fig1.canvas.mpl_connect('resize_event', lambda e: self._atur_jarak(
+            self.fig1, len(self.fig1.axes), 0.45, 70))
+        self.fig2.canvas.mpl_connect('resize_event', lambda e: self._atur_jarak(
+            self.fig2, len(self.fig2.axes), 0.55, 46))
 
         self.right_outer = tk.Frame(self._body_frame, bg=BG_RIGHT, width=460,
                                     highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
-        self.right_outer.pack(side='right', fill='y', padx=(12,0))
+        self.right_outer.pack(side='right', fill='y', padx=(12,0), before=self._left_frame)
         self.right_outer.pack_propagate(False)
 
         self.lbl_right_title = tk.Label(
@@ -898,7 +1059,7 @@ class ECGApp:
         self._make_right_toro()
         self._make_right_tya()
 
-        self._rw = self.canvas_r.create_window((0,0), window=self.rf_toro, anchor='nw', width=440)
+        self._rw = self.canvas_r.create_window((0,0), window=self.rf_toro, anchor='nw', width=446)
 
         def _cfg(e): self.canvas_r.configure(scrollregion=self.canvas_r.bbox('all'))
         self.rf_toro.bind('<Configure>', _cfg)
@@ -917,67 +1078,61 @@ class ECGApp:
         self.btn_stop.config(bg=BTN_OFF)
         self.btn_clear = self._big_btn(row1, '↺ Bersihkan',       self.cmd_clear)
         tk.Frame(row1, width=8, bg=BAR_BG).pack(side='left')
-        self._small_btn(row1, '💾 Ekspor Excel',             self.cmd_export)
-        self._small_btn(row1, '🔌 Hubungkan ESP32',          self.cmd_esp32)
-        self._small_btn(row1, '📂 Import Dataset CSV (Kaggle)', self.cmd_import_csv)
+        self._small_btn(row1, 'Ekspor Excel',             self.cmd_export)
+        self._small_btn(row1, 'Hubungkan ESP32',          self.cmd_esp32)
+        self._small_btn(row1, 'Import Dataset CSV (Kaggle)', self.cmd_import_csv)
 
-        pf = tk.LabelFrame(row1, text=' Profil Pasien (Acuan XAI) ',
-                           font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
-                           relief='flat', bd=0, labelanchor='nw',
-                           highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
-        pf.pack(side='right', padx=10, fill='y')
-        tk.Radiobutton(pf, text='Orang Biasa/Umum', variable=self.user_profile,
-                       value='umum', bg=BAR_BG, activebackground=BAR_BG, fg=TEXT_DARK,
-                       selectcolor='white', highlightthickness=0,
-                       font=(UI_FONT,9)).pack(side='left', padx=6, pady=2)
+        def _grup(parent, judul):
+            # Kelompok pilihan: judul kecil di atas, isi di bawahnya
+            f = tk.Frame(parent, bg=BAR_BG)
+            tk.Label(f, text=judul, font=(UI_FONT,8,'bold'), bg=BAR_BG,
+                     fg=TEXT_MUTED).pack(anchor='w')
+            isi = tk.Frame(f, bg=BAR_BG); isi.pack(anchor='w')
+            return f, isi
+
+        pf, pf_isi = _grup(row1, 'Profil Pasien (Acuan XAI)')
+        pf.pack(side='right', padx=(10,4))
+        tk.Radiobutton(pf_isi, text='Orang Biasa/Umum', variable=self.user_profile,
+                       value='umum', font=(UI_FONT,9), fg=TEXT_DARK,
+                       **self._gaya_centang(BAR_BG, BTN_ACCENT, bulat=True)).pack(side='left')
 
         row2 = tk.Frame(bottom, bg=BAR_BG)
-        row2.pack(fill='x', padx=10, pady=(6,0))
+        row2.pack(fill='x', padx=14, pady=(4,0))
 
         def _cb(parent, text, var, cmd, fg=TEXT_DARK, bold=False):
-            tk.Checkbutton(parent, text=text, variable=var, bg=BAR_BG, fg=fg,
-                           activebackground=BAR_BG, activeforeground=fg,
-                           selectcolor='white', highlightthickness=0,
-                           font=(UI_FONT,9,'bold') if bold else (UI_FONT,9),
-                           command=cmd).pack(side='left', padx=5, pady=1)
+            tk.Checkbutton(parent, text=text, variable=var, fg=fg, activeforeground=fg,
+                           font=(UI_FONT,9,'bold') if bold else (UI_FONT,9), command=cmd,
+                           **self._gaya_centang(BAR_BG, fg if bold else BTN_ACCENT)
+                           ).pack(side='left', padx=(0,16), pady=1)
 
-        self.f_tog1 = tk.LabelFrame(row2, text=' Toggle Grafik ',
-                                    font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
-                                    relief='flat', bd=0,
-                                    highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
-        _cb(self.f_tog1, 'Puncak R (△)', self.show_rpeak_tab1, self._on_toggle_tab1,
+        self.f_tog1, isi1 = _grup(row2, 'Toggle Grafik')
+        _cb(isi1, 'Puncak R (△)', self.show_rpeak_tab1, self._on_toggle_tab1,
             fg=R_COLOR, bold=True)
         for txt, var in [('Sinyal EKG', self.show_ax1),
                          ('Distribusi R-R', self.show_ax2),
                          ('Tren HR (BPM)', self.show_ax3)]:
-            _cb(self.f_tog1, txt, var, self._on_toggle_tab1)
+            _cb(isi1, txt, var, self._on_toggle_tab1)
 
-        self.f_tog2 = tk.LabelFrame(row2, text=' Toggle Tahapan Filter ',
-                                    font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG,
-                                    relief='flat', bd=0,
-                                    highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR)
+        self.f_tog2, isi2 = _grup(row2, 'Toggle Tahapan Filter')
         for i, txt in enumerate(['T0: Raw','T1: Notch','T2: Bandpass','T3: Mov.Avg','T4: Wavelet']):
-            _cb(self.f_tog2, txt, self.t_vars[i], self._on_toggle_tab2)
+            _cb(isi2, txt, self.t_vars[i], self._on_toggle_tab2)
 
-        PLAY_BG = '#EEF3FA'
-        self.f_play = tk.Frame(bottom, bg=PLAY_BG)
-        tk.Label(self.f_play, text='  ◄► PLAYBACK (Dataset CSV)  ',
-                 font=(UI_FONT,10,'bold'), bg=PLAY_BG, fg=HEADER_BG).pack(side='left', padx=8, pady=4)
+        # Slider playback diletakkan tepat di bawah grafik (di atas baris tombol), supaya
+        # dekat dengan grafik yang digerakkannya. Lihat _tampilkan_slider().
+        self._row_tombol = row1
+        self.f_play = tk.Frame(bottom, bg=BAR_BG)
+        tk.Label(self.f_play, text='PLAYBACK (Dataset CSV)',
+                 font=(UI_FONT,9,'bold'), bg=BAR_BG, fg=HEADER_BG).pack(side='left', padx=(4,8))
         self.lbl_play_pos = tk.Label(self.f_play, text='0.0 s',
                                      font=(UI_FONT,10,'bold'),
-                                     bg=PLAY_BG, fg=BTN_ACCENT, width=8)
+                                     bg=BAR_BG, fg=BTN_ACCENT, width=8)
         self.lbl_play_pos.pack(side='left')
-        self.slider_play = tk.Scale(
-            self.f_play, from_=0, to=100, orient='horizontal',
-            bg=BTN_ACCENT, activebackground=BTN_HOVER, troughcolor='#D6DEEA',
-            sliderrelief='flat', bd=0, width=12, sliderlength=26,
-            highlightthickness=0, length=900, showvalue=False,
-            command=self._on_playback_scroll)
-        self.slider_play.pack(side='left', padx=6, pady=6, fill='x', expand=True)
+        self.slider_play = SliderPlayback(self.f_play, self._on_playback_scroll)
+        self.slider_play.pack(side='left', padx=6, fill='x', expand=True)
         self.lbl_play_end = tk.Label(self.f_play, text='— s',
                                      font=(UI_FONT,9),
-                                     bg=PLAY_BG, fg=TEXT_MUTED, width=10)
-        self.lbl_play_end.pack(side='left', padx=(0,8))
+                                     bg=BAR_BG, fg=TEXT_MUTED, width=8)
+        self.lbl_play_end.pack(side='left', padx=(0,4))
 
         statusbar = tk.Frame(root, bg='#E8EEF7')
         statusbar.pack(fill='x', side='bottom')
@@ -988,17 +1143,24 @@ class ECGApp:
                                    anchor='w', padx=12, pady=4)
         self.lbl_status.pack(fill='x', side='left', expand=True)
 
-        self.btn_show_playback = tk.Button(
-            statusbar, text='▶ Tampilkan Playback',
-            command=self._toggle_playback_visibility,
-            font=(UI_FONT,8,'bold'),
-            bg=BTN_OFF, fg='white', disabledforeground='#E2E8F0',
-            activebackground=BTN_ACCENT, activeforeground='white',
-            relief='flat', bd=0, cursor='hand2', padx=10, pady=2,
-            state='disabled')
-        self.btn_show_playback.pack(side='right', padx=8, pady=3)
+        self.btn_show_playback = TombolBulat(
+            statusbar, '▶ Tampilkan Playback', self._toggle_playback_visibility,
+            font=(UI_FONT,8,'bold'), bg=BTN_OFF, padx=12, pady=4, r=6, state='disabled')
+        self.btn_show_playback.pack(side='right', padx=12, pady=3)
 
+        self._body_frame.pack(fill='both', expand=True, padx=12, pady=(10,0))
         self._on_tab_changed(None)
+
+    def _gaya_centang(self, latar, warna, bulat=False):
+        # Opsi bersama Checkbutton/Radiobutton: indikator bawaan diganti gambar modern.
+        return dict(image=_gambar_centang(False, warna, latar, bulat),
+                    selectimage=_gambar_centang(True, warna, latar, bulat),
+                    compound='left', indicatoron=False, bg=latar, activebackground=latar,
+                    selectcolor=latar, relief='flat', offrelief='flat', overrelief='flat',
+                    bd=0, highlightthickness=0, cursor='hand2')
+
+    def _tampilkan_slider(self):
+        self.f_play.pack(fill='x', padx=10, pady=(0,4), before=self._row_tombol)
 
     def _toggle_panel_kanan(self):
         # Menyembunyikan/menampilkan panel kanan agar grafik bisa diperlebar saat presentasi.
@@ -1009,7 +1171,7 @@ class ECGApp:
     def _apply_panel_visibility(self, sel):
         visible = self._panel_visible_tab[sel]
         if visible:
-            self.right_outer.pack(side='right', fill='y', padx=(10,0))
+            self.right_outer.pack(side='right', fill='y', padx=(12,0), before=self._left_frame)
         else:
             self.right_outer.pack_forget()
         self.btn_toggle_panel.config(
@@ -1077,8 +1239,8 @@ class ECGApp:
         if active[1]: ratios.append(1)
         if active[2]: ratios.append(1)
 
-        gs = GridSpec(n, 1, figure=self.fig1, height_ratios=ratios, hspace=0.45)
-        self.fig1.subplots_adjust(left=0.07, right=0.97, top=0.94, bottom=0.08)
+        gs = GridSpec(n, 1, figure=self.fig1, height_ratios=ratios)
+        self._atur_jarak(self.fig1, n, 0.45, 70)
 
         idx = 0
 
@@ -1092,7 +1254,7 @@ class ECGApp:
             self.sc_r = self.ax1.scatter([], [], c=R_COLOR, marker='^', s=55, zorder=5,
                                          edgecolors='white', linewidths=0.8, label='Puncak R (Pan-Tompkins)')
             self.sc_r.set_visible(self.show_rpeak_tab1.get())
-            self.ax1.legend(loc='upper right', fontsize=8, facecolor=BG_PLOT,
+            self.ax1.legend(loc='upper right', fontsize=8, ncol=2, facecolor=BG_PLOT,
                             edgecolor=BORDER_CLR, framealpha=0.95)
 
         if active[1]:
@@ -1161,8 +1323,8 @@ class ECGApp:
         else:
             self._tab2_zoom_idx = None
 
-        gs = GridSpec(n, 1, figure=self.fig2, hspace=0.55)
-        self.fig2.subplots_adjust(left=0.07, right=0.97, top=0.95, bottom=0.06)
+        gs = GridSpec(n, 1, figure=self.fig2)
+        self._atur_jarak(self.fig2, n, 0.55, 46)
 
         self.axes_tab2  = []
         self.lines_tab2 = []
@@ -1202,6 +1364,24 @@ class ECGApp:
         self._rebuild_tab2()
         self._redraw_current_frame()
 
+    def _judul_bagian(self, parent, txt, bg, fg):
+        # Judul bagian panel kanan: pita bersudut bulat dengan strip aksen di sisi kiri.
+        f = tkfont.Font(font=(UI_FONT,10,'bold'))
+        w, h = 426, f.metrics('linespace') + 15
+        c = tk.Canvas(parent, width=w, height=h, bg=BG_RIGHT, highlightthickness=0)
+        c.create_image(0, 0, anchor='nw', image=_kotak_bulat(w, h, 8, bg, BG_RIGHT))
+        c.create_image(10, 9, anchor='nw', image=_kotak_bulat(4, h-18, 2, fg, bg))
+        c.create_text(24, h//2, anchor='w', text=txt, font=f, fill=fg)
+        c.pack(anchor='w', padx=10, pady=(12,4))
+
+    def _label_nilai(self, parent, bg, fg, contoh):
+        # Label angka metrik di atas latar bersudut bulat.
+        f = tkfont.Font(font=(UI_FONT,12,'bold'))
+        lbl = tk.Label(parent, text='—', font=f, bg=BG_RIGHT, fg=fg, bd=0, compound='center',
+                       image=_kotak_bulat(f.measure(contoh)+40, f.metrics('linespace')+7, 7, bg, BG_RIGHT))
+        lbl.pack(side='left', padx=4)
+        return lbl
+
     def _make_right_toro(self):
         # Panel kanan Tab 1: menampilkan seluruh keluaran pekerjaan Toro — metrik HRV
         # terukur, catatan validitas statistik jendela waktu, label klasifikasi XAI,
@@ -1210,23 +1390,15 @@ class ECGApp:
         pad = {'padx':10,'pady':3,'anchor':'w'}
 
         def section(txt, bg='#EEF2F7', fg=HEADER_BG):
-            # [UI v5] judul bagian rata kiri dengan strip aksen di sisi kiri
-            box = tk.Frame(rf, bg=bg); box.pack(fill='x', padx=10, pady=(12,4))
-            tk.Frame(box, bg=fg, width=4).pack(side='left', fill='y')
-            tk.Label(box, text=txt, font=(UI_FONT,10,'bold'), bg=bg, fg=fg,
-                     anchor='w', padx=10, pady=7).pack(side='left', fill='x', expand=True)
+            self._judul_bagian(rf, txt, bg, fg)
 
         def val_row(label_txt, attr_name):
             row = tk.Frame(rf, bg=BG_RIGHT); row.pack(fill='x', **pad)
             tk.Label(row, text=label_txt+':', font=(UI_FONT,10,'bold'),
                      bg=BG_RIGHT, fg=TEXT_MUTED, width=14, anchor='w').pack(side='left')
-            lbl = tk.Label(row, text='—', font=(UI_FONT,12,'bold'),
-                           bg=ACCENT_SOFT, fg=BTN_ACCENT, width=14,
-                           relief='flat', padx=6, pady=2)
-            lbl.pack(side='left', padx=4)
-            setattr(self, attr_name, lbl)
+            setattr(self, attr_name, self._label_nilai(row, ACCENT_SOFT, BTN_ACCENT, '00000000000 ms'))
 
-        section('📈 1. METRIK HRV TERUKUR')
+        section('1. METRIK HRV TERUKUR')
         val_row('HR (BPM)',        'rv_hr')
         val_row('Mean R-R (ms)',   'rv_rr')
         val_row('SDNN (ms)',       'rv_sdnn')
@@ -1236,13 +1408,13 @@ class ECGApp:
         val_row('Jml Detak',       'rv_nbeat')
         val_row('Durasi Jendela',  'rv_window')
 
-        section('⚠ VALIDITAS STATISTIK', bg='#FEF9E7', fg='#92400E')
+        section('VALIDITAS STATISTIK', bg='#FEF9E7', fg='#92400E')
         self.rv_validity = tk.Text(rf, height=4, font=(UI_FONT,9,'italic'),
                                    bg='#FFFBEB', fg='#92400E', wrap='word',
                                    relief='flat', highlightthickness=1, highlightbackground='#FDE68A', highlightcolor='#FDE68A', state='disabled', padx=8, pady=4)
         self.rv_validity.pack(fill='x', padx=10, pady=3)
 
-        section('🤖 HASIL KLASIFIKASI XAI', bg='#EFF6FF', fg='#1E3A8A')
+        section('HASIL KLASIFIKASI XAI', bg='#EFF6FF', fg='#1E3A8A')
         self.rv_label = tk.Label(rf, text='Menunggu sinyal...',
                                  font=(UI_FONT,13,'bold'), bg=ACCENT_SOFT, fg=TEXT_DARK,
                                  wraplength=410, justify='center', relief='flat', padx=8, pady=10,
@@ -1252,11 +1424,11 @@ class ECGApp:
                                 font=(UI_FONT,10,'bold'), bg=BG_RIGHT, fg=TEXT_MUTED)
         self.rv_skor.pack(anchor='w', padx=10, pady=2)
 
-        section('🩺 PENJELASAN NARASI XAI')
+        section('PENJELASAN NARASI XAI')
         tk.Label(rf, text='Bagian 1 (metrik) ada di atas; rincian flag dan sumber acuan di kotak bawah.',
                  font=(UI_FONT,9,'italic'), bg=BG_RIGHT, fg=TEXT_MUTED,
                  wraplength=420, justify='left').pack(fill='x', padx=10, pady=(0,4))
-        self.rv_naratif = tk.Text(rf, height=15, font=(UI_FONT,10),
+        self.rv_naratif = tk.Text(rf, height=20, font=(UI_FONT,10),
                                   bg=SURFACE_ALT, fg=TEXT_DARK, wrap='word',
                                   relief='flat', highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR, state='disabled', padx=10, pady=8, spacing2=3)
         self.rv_naratif.pack(fill='x', padx=10, pady=3)
@@ -1267,7 +1439,7 @@ class ECGApp:
         self.rv_naratif.tag_configure('bad', foreground=BAD_CLR)
         self.rv_naratif.tag_configure('i',   font=(UI_FONT,9,'italic'), foreground=TEXT_MUTED)
 
-        section('⚠ FLAG KLINIS TERDETEKSI', bg='#FEF2F2', fg='#991B1B')
+        section('FLAG KLINIS TERDETEKSI', bg='#FEF2F2', fg='#991B1B')
         self.rv_flags = tk.Text(rf, height=6, font=(UI_FONT,9,'bold'),
                                 bg='#FFF7F7', fg=BAD_CLR, wrap='word',
                                 relief='flat', highlightthickness=1, highlightbackground='#FECACA', highlightcolor='#FECACA', state='disabled', padx=8, pady=4)
@@ -1279,11 +1451,7 @@ class ECGApp:
         rf = self.rf_tya
 
         def section(txt, bg='#EEF2F7', fg=HEADER_BG):
-            # [UI v5] judul bagian rata kiri dengan strip aksen di sisi kiri
-            box = tk.Frame(rf, bg=bg); box.pack(fill='x', padx=10, pady=(12,4))
-            tk.Frame(box, bg=fg, width=4).pack(side='left', fill='y')
-            tk.Label(box, text=txt, font=(UI_FONT,10,'bold'), bg=bg, fg=fg,
-                     anchor='w', padx=10, pady=7).pack(side='left', fill='x', expand=True)
+            self._judul_bagian(rf, txt, bg, fg)
 
         def desc(title, body_txt, ref=''):
             tk.Label(rf, text=title, font=(UI_FONT,10,'bold'),
@@ -1292,11 +1460,11 @@ class ECGApp:
                      bg=BG_RIGHT, fg=TEXT_DARK, anchor='w',
                      justify='left', wraplength=420).pack(fill='x', padx=14, pady=2)
             if ref:
-                tk.Label(rf, text=f'📚 Ref: {ref}', font=(UI_FONT,8,'italic'),
+                tk.Label(rf, text=f'Ref: {ref}', font=(UI_FONT,8,'italic'),
                          bg=BG_RIGHT, fg=TEXT_MUTED,
                          wraplength=420, justify='left').pack(fill='x', padx=14, pady=(0,4))
 
-        section('🛠 TAHAPAN PEMFILTERAN SINYAL')
+        section('TAHAPAN PEMFILTERAN SINYAL')
         desc('1. Notch Filter — 50 Hz',
              'Menghilangkan gangguan jala-jala listrik (Power Line Interference / PLI).',
              'Rangayyan RM (2002). Biomedical Signal Analysis. IEEE Press.')
@@ -1310,16 +1478,13 @@ class ECGApp:
              'Denoising halus dengan Daubechies-4 (db4), level 4.',
              'Mallat S (1989). A Theory for Multiresolution Signal Decomposition. IEEE TPAMI.')
 
-        section('📊 METRIK KUALITAS SINYAL (Realtime)', bg='#F0FDF4', fg='#166534')
+        section('METRIK KUALITAS SINYAL (Realtime)', bg='#F0FDF4', fg='#166534')
 
         def mrow(lbl, attr):
             row = tk.Frame(rf, bg=BG_RIGHT); row.pack(fill='x', padx=10, pady=3)
             tk.Label(row, text=lbl+':', font=(UI_FONT,10,'bold'),
                      bg=BG_RIGHT, fg=TEXT_MUTED, width=22, anchor='w').pack(side='left')
-            lv = tk.Label(row, text='—', font=(UI_FONT,12,'bold'),
-                          bg='#F0FDF4', fg='#166534', width=12, relief='flat', padx=6, pady=2)
-            lv.pack(side='left', padx=4)
-            setattr(self, attr, lv)
+            setattr(self, attr, self._label_nilai(row, '#F0FDF4', '#166534', '000000000 dB'))
 
         mrow('SNR Wavelet (dB)',  'rv_snr')
         mrow('MSE Wavelet',       'rv_mse')
@@ -1327,13 +1492,26 @@ class ECGApp:
         mrow('SNR Bandpass (dB)', 'rv_snr_bp')
         mrow('PRD Bandpass (%)',  'rv_prd_bp')
 
-        section('📚 REFERENSI FILTER')
+        section('REFERENSI FILTER')
         ref_txt = '\n'.join([f"• [{k}]: {v}" for k,v in REFERENCES.items()])
         txt = tk.Text(rf, height=12, font=(UI_FONT,8), bg=SURFACE_ALT, fg='#475569',
                       wrap='word', relief='flat', highlightthickness=1, highlightbackground=BORDER_CLR, highlightcolor=BORDER_CLR, state='normal', padx=8, pady=6)
         txt.insert('end', ref_txt)
         txt.config(state='disabled')
         txt.pack(fill='x', padx=10, pady=3)
+
+    def _atur_jarak(self, fig, n, hspace_min, celah_px):
+        # Margin dan jarak antar-grafik minimal sekian piksel, agar judul grafik tidak
+        # menimpa label sumbu grafik di atasnya pada layar kecil (mis. 1366x768).
+        if n < 1: return
+        skala  = fig.dpi/100
+        tinggi = max(fig.get_figheight()*fig.dpi, 1)
+        atas   = min(0.94, 1 - 32*skala/tinggi)
+        bawah  = max(0.07, 46*skala/tinggi)
+        celah  = celah_px*skala
+        sumbu  = max(((atas-bawah)*tinggi - (n-1)*celah)/n, 20)
+        fig.subplots_adjust(left=0.07, right=0.97, top=atas, bottom=bawah,
+                            hspace=max(hspace_min, celah/sumbu))
 
     def _style_ax(self, ax, title, ylabel):
         # Fungsi bantu styling grafik (murni tampilan, tidak memengaruhi algoritma).
@@ -1357,21 +1535,14 @@ class ECGApp:
             ax.set_xlabel('Waktu dalam jendela (detik)', fontsize=8, color=TEXT_MUTED)
 
     def _big_btn(self, parent, text, cmd, state='normal'):
-        btn = tk.Button(parent, text=text, command=cmd,
-                        font=(UI_FONT,10,'bold'), bg=BTN_ACCENT, fg='white',
-                        activebackground=BTN_HOVER, activeforeground='white',
-                        disabledforeground='#E2E8F0',
-                        relief='flat', bd=0, highlightthickness=0, width=16, pady=6,
-                        state=state, cursor='hand2')
+        btn = TombolBulat(parent, text, cmd, font=(UI_FONT,10,'bold'), bg=BTN_ACCENT,
+                          hover=BTN_HOVER, lebar=160, state=state)
         btn.pack(side='left', padx=4, pady=4)
         return btn
 
     def _small_btn(self, parent, text, cmd):
-        tk.Button(parent, text=text, command=cmd,
-                  font=(UI_FONT,9,'bold'), bg=BTN_SECOND, fg=HEADER_BG,
-                  activebackground='#D6E0EF', activeforeground=HEADER_BG,
-                  relief='flat', bd=0, highlightthickness=0, width=28, pady=7,
-                  cursor='hand2').pack(side='left', padx=4, pady=4)
+        TombolBulat(parent, text, cmd, font=(UI_FONT,9,'bold'), bg=BTN_SECOND, fg=HEADER_BG,
+                    hover='#D6E0EF', lebar=170, pady=9).pack(side='left', padx=4, pady=4)
 
     def cmd_start(self):
         # Memulai sesi perekaman/analisis real-time: mereset riwayat, lalu menjalankan
@@ -1510,7 +1681,7 @@ class ECGApp:
             self.lbl_play_pos.config(text='0.0 s')
             self.lbl_play_end.config(text=f'{total_detik:.1f} s')
 
-            self.f_play.pack(fill='x', padx=10, pady=(2,0))
+            self._tampilkan_slider()
 
             self.btn_show_playback.config(state='normal', bg=R_COLOR, text='✕ Tutup Playback')
 
@@ -1577,7 +1748,7 @@ class ECGApp:
             messagebox.showinfo('✅ Ekspor Berhasil',
                                 f'Tersimpan:\n{fnm}{csv_note}\n\n4 Sheet: Sinyal, HRV+XAI, Metrik Filter, Referensi\n\n'
                                 f'💡 Tip: file ini bisa di-import lagi lewat tombol\n'
-                                f'"📂 Import Dataset CSV (Kaggle)" untuk melihat ulang sinyalnya.')
+                                f'"Import Dataset CSV (Kaggle)" untuk melihat ulang sinyalnya.')
         except Exception as e:
             messagebox.showerror('Error', str(e))
 
@@ -1585,14 +1756,18 @@ class ECGApp:
         # Membuka jendela popup untuk memilih port COM dan menghubungkan ke ESP32.
         if self.running: self.cmd_stop()
         pop = tk.Toplevel(self.root)
-        pop.title('Koneksi ESP32'); pop.geometry('400x200')
+        pop.title('Koneksi ESP32'); pop.geometry('420x230')
         pop.configure(bg=BG_MAIN); pop.grab_set()
         tk.Label(pop, text='Hubungkan ESP32 / AD8232',
                  font=(UI_FONT,11,'bold'), bg=BG_MAIN, fg=HEADER_BG).pack(pady=(14,4))
         ports = [p.device for p in serial.tools.list_ports.comports()] or ['(tidak ada)']
         sel = tk.StringVar(value=ports[0])
         tk.Label(pop, text='Port COM:', font=(UI_FONT,9), bg=BG_MAIN).pack()
-        tk.OptionMenu(pop, sel, *ports).pack(pady=4)
+        menu = tk.OptionMenu(pop, sel, *ports)
+        menu.config(font=(UI_FONT,10), bg='white', fg=TEXT_DARK, activebackground=ACCENT_SOFT,
+                    relief='flat', bd=0, highlightthickness=1, highlightbackground=BORDER_CLR,
+                    width=18, cursor='hand2')
+        menu.pack(pady=4)
         res = tk.Label(pop, text='', font=(UI_FONT,9,'bold'), bg=BG_MAIN); res.pack(pady=4)
         def do_conn():
             res.config(text='Menghubungkan...', fg=WARN_CLR); pop.update()
@@ -1607,10 +1782,8 @@ class ECGApp:
                 pop.after(1500, pop.destroy)
             else:
                 res.config(text='✗ Gagal — cek kabel & port (tutup Serial Monitor Arduino)', fg=BAD_CLR)
-        tk.Button(pop,text='Hubungkan',command=do_conn,
-                  font=(UI_FONT,10,'bold'),bg=BTN_ACCENT,fg='white',
-                  activebackground=BTN_HOVER, activeforeground='white',
-                  relief='flat',bd=0,width=16,pady=5,cursor='hand2').pack(pady=4)
+        TombolBulat(pop, 'Hubungkan', do_conn, font=(UI_FONT,10,'bold'), bg=BTN_ACCENT,
+                    hover=BTN_HOVER, lebar=160).pack(pady=4)
 
     def _on_playback_scroll(self, val):
         # Dipanggil saat slider playback digeser: memindahkan posisi baca dataset
@@ -1651,7 +1824,7 @@ class ECGApp:
         self.lbl_play_pos.config(text=f'{idx/FS:.1f} s')
         self.lbl_play_end.config(text=f'{total_sampel/FS:.1f} s')
 
-        self.f_play.pack(fill='x', padx=10, pady=(2,0))
+        self._tampilkan_slider()
         self._render_playback_frame(idx)
         self._set_status('📂 Playback ditampilkan kembali dari posisi terakhir.')
         self.btn_show_playback.config(state='normal', bg=R_COLOR, text='✕ Tutup Playback')
@@ -1772,6 +1945,10 @@ class ECGApp:
                 self.last_fast_hrv_calc_t = now
 
         self.active_hrv_mode = hrv_mode
+        if not getattr(self.source, 'lead_off', False):
+            self._set_status(
+                f'▶ ESP32 — HRV short-term, jendela {STANDARD_HRV_WIN_SEC} dtk' if hrv_mode == 'standard'
+                else f'▶ ESP32 — HRV ultra-short-term, jendela {FAST_HRV_WIN_SEC} dtk (estimasi awal)')
         self._process_and_draw(
             disp=disp,
             hrv_raw=hrv_raw,
@@ -1842,7 +2019,7 @@ class ECGApp:
             if len(clean_disp):
                 pad = max((np.max(clean_disp)-np.min(clean_disp))*0.18, 0.15)
                 self.ax1.set_xlim(0, len(disp))
-                self.ax1.set_ylim(np.min(clean_disp)-pad, np.max(clean_disp)+pad)
+                self.ax1.set_ylim(np.min(clean_disp)-pad, np.max(clean_disp)+2*pad)   # ruang legenda di atas
 
         if self.ax2 and not skip_hrv and info and len(info['rr_ms']) > 1:
             # Judul histogram dinamis sesuai jendela aktif
