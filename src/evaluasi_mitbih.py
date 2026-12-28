@@ -70,15 +70,21 @@ def deteksi(x, pt, den, jendela_sec):
     return np.array(sorted(set(det)), dtype=int)
 
 
-def cocokkan(ref, det, tol):
+def pasangkan(ref, det, tol):
     # Pencocokan satu-satu: tiap anotasi dipasangkan dengan deteksi terdekat yang belum dipakai
-    # dalam jendela +-tol sampel. TP = pasangan; FN = anotasi tanpa pasangan; FP = sisa deteksi.
-    used = np.zeros(len(det), bool); tp = 0
-    for r in ref:
+    # dalam jendela +-tol sampel. Keluaran: penanda anotasi yang terpasang dan deteksi yang terpakai.
+    # TP = pasangan; FN = anotasi tanpa pasangan (~cocok); FP = sisa deteksi (~used).
+    used = np.zeros(len(det), bool); cocok = np.zeros(len(ref), bool)
+    for n, r in enumerate(ref):
         lo, hi = np.searchsorted(det, r-tol), np.searchsorted(det, r+tol, side='right')
         idx = [i for i in range(lo, hi) if not used[i]]
         if idx:
-            i = min(idx, key=lambda k: abs(det[k]-r)); used[i] = True; tp += 1
+            i = min(idx, key=lambda k: abs(det[k]-r)); used[i] = True; cocok[n] = True
+    return cocok, used
+
+
+def cocokkan(ref, det, tol):
+    tp = int(pasangkan(ref, det, tol)[0].sum())
     return tp, len(det)-tp, len(ref)-tp
 
 
@@ -87,6 +93,64 @@ def metrik(tp, fp, fn):
     ppv = tp/(tp+fp)*100 if tp+fp else 0.0
     f1  = 2*se*ppv/(se+ppv) if se+ppv else 0.0
     return se, ppv, f1
+
+
+def muat_rekaman(folder, rec):
+    # Sinyal (mV), tabel anotasi detak (Sampel, Simbol), dan episode VF/VFL satu rekaman.
+    x  = pd.read_csv(os.path.join(folder, 'rekaman', f'{rec}.csv'))['ECG_mV'].values.astype(float)
+    an = baca_anotasi(os.path.join(folder, 'anotasi', f'{rec}_anotasi.csv'))
+    return x, an[an['Simbol'].isin(BEAT_SYMBOLS)], segmen_vf(an)
+
+
+def batasi_protokol(ref, det, vf, tol, protokol):
+    # Protokol EC57: hanya penilaiannya yang dibatasi (deteksi tetap memproses seluruh rekaman);
+    # deteksi di tepi jendela penilaian diberi kelonggaran toleransi.
+    if protokol != 'ec57': return ref, det
+    ref = ref[(ref >= 300*app.FS) & ~dalam_segmen(ref, vf)]
+    det = det[(det >= 300*app.FS - tol) & ~dalam_segmen(det, [(s0 - tol, s1 + tol) for s0, s1 in vf])]
+    return ref, det
+
+
+def baris_hasil(nama, protokol, rec, tp, fp, fn):
+    se, ppv, f1 = metrik(tp, fp, fn)
+    return dict(Konfigurasi=nama, Protokol=protokol, Rekaman=rec, Pacemaker=rec in PACED,
+                Anotasi=tp+fn, Deteksi=tp+fp, TP=tp, FP=fp, FN=fn,
+                Se=round(se, 2), PPV=round(ppv, 2), F1=round(f1, 2))
+
+
+def ringkas_hasil(rows, nama, protokol):
+    # Ringkasan gross (jumlah seluruh detak) dan rerata antar-rekaman untuk satu konfigurasi.
+    df = pd.DataFrame([r for r in rows if r['Konfigurasi'] == nama])
+    grup_list, keluar = [], []
+    if 'semua' in protokol:
+        d = df[df.Protokol == 'semua']; t = d[~d.Pacemaker]
+        grup_list += [(f'Semua: {len(d)} rekaman', d), (f'Semua: {len(t)} rekaman tanpa pacemaker', t)]
+    if 'ec57' in protokol:
+        d = df[df.Protokol == 'ec57']
+        grup_list += [(f'EC57: {len(d)} rekaman, tanpa VF/VFL, mulai menit ke-5', d)]
+    for grup, d in grup_list:
+        if not len(d): continue
+        tp, fp, fn = d.TP.sum(), d.FP.sum(), d.FN.sum()
+        se, ppv, f1 = metrik(tp, fp, fn)
+        keluar.append({'Konfigurasi': nama, 'Kelompok': grup, 'TP': tp, 'FP': fp, 'FN': fn,
+                       'Se gross (%)': round(se, 2), 'PPV gross (%)': round(ppv, 2), 'F1 gross (%)': round(f1, 2),
+                       'Se rerata (%)': round(d.Se.mean(), 2), 'Se SD': round(d.Se.std(), 2),
+                       'PPV rerata (%)': round(d.PPV.mean(), 2), 'PPV SD': round(d.PPV.std(), 2),
+                       'F1 rerata (%)': round(d.F1.mean(), 2), 'F1 SD': round(d.F1.std(), 2)})
+    return keluar
+
+
+def simpan_excel(path, ringkas, rows, jendela=0, toleransi=0.150, kesalahan=None):
+    param = pd.DataFrame([
+        ('Jendela pemrosesan (dtk, 0 = utuh)', jendela), ('Toleransi (ms)', toleransi*1000),
+        ('FS (Hz)', app.FS), ('Simbol detak', ''.join(sorted(BEAT_SYMBOLS))),
+        ('Pembeda gelombang T', app.PT_TWAVE_REJECT), ('Search-back k', app.PT_SEARCHBACK_K),
+        ('Inisialisasi SPKI/NPKI (dtk)', app.PT_INIT_SEC)], columns=['Parameter', 'Nilai'])
+    with pd.ExcelWriter(path, engine='openpyxl') as w:
+        pd.DataFrame(ringkas).to_excel(w, sheet_name='Ringkasan', index=False)
+        pd.DataFrame(rows).to_excel(w, sheet_name='Per_Rekaman', index=False)
+        if kesalahan is not None: kesalahan.to_excel(w, sheet_name='Kesalahan', index=False)
+        param.to_excel(w, sheet_name='Parameter', index=False)
 
 
 def main():
@@ -120,9 +184,8 @@ def main():
     data = {}
     for f in files:
         rec = os.path.splitext(os.path.basename(f))[0]
-        x   = pd.read_csv(f)['ECG_mV'].values.astype(float)
-        an  = baca_anotasi(os.path.join(a.data, 'anotasi', f'{rec}_anotasi.csv'))
-        data[rec] = (x, an[an['Simbol'].isin(BEAT_SYMBOLS)]['Sampel'].values.astype(int), segmen_vf(an))
+        x, an, vf = muat_rekaman(a.data, rec)
+        data[rec] = (x, an['Sampel'].values.astype(int), vf)
 
     protokol = ['semua', 'ec57'] if a.protokol == 'keduanya' else [a.protokol]
 
@@ -135,43 +198,15 @@ def main():
             det_all = deteksi(x, pt, den, a.jendela)   # algoritma selalu memproses seluruh rekaman
             for pr in protokol:
                 if pr == 'ec57' and rec in PACED: continue
-                ref, det = ref_all, det_all
-                if pr == 'ec57':
-                    # Hanya penilaiannya yang dibatasi; deteksi di tepi jendela diberi kelonggaran toleransi.
-                    ref = ref[(ref >= 300*app.FS) & ~dalam_segmen(ref, vf)]
-                    det = det[(det >= 300*app.FS - tol) & ~dalam_segmen(det, [(s0 - tol, s1 + tol) for s0, s1 in vf])]
+                ref, det = batasi_protokol(ref_all, det_all, vf, tol, pr)
                 tp, fp, fn = cocokkan(ref, det, tol)
+                rows.append(baris_hasil(nama, pr, rec, tp, fp, fn))
                 se, ppv, f1 = metrik(tp, fp, fn)
-                rows.append(dict(Konfigurasi=nama, Protokol=pr, Rekaman=rec, Pacemaker=rec in PACED,
-                                 Anotasi=len(ref), Deteksi=len(det), TP=tp, FP=fp, FN=fn,
-                                 Se=round(se, 2), PPV=round(ppv, 2), F1=round(f1, 2)))
                 print(f'{nama:10s} {pr:5s} {rec}  Se={se:6.2f}  PPV={ppv:6.2f}  F1={f1:6.2f}', flush=True)
-        df = pd.DataFrame([r for r in rows if r['Konfigurasi'] == nama])
-        grup_list = []
-        if 'semua' in protokol:
-            d = df[df.Protokol == 'semua']
-            grup_list += [('Semua: 48 rekaman', d), ('Semua: 44 rekaman tanpa pacemaker', d[~d.Pacemaker])]
-        if 'ec57' in protokol:
-            grup_list += [('EC57: 44 rekaman, tanpa VF/VFL, mulai menit ke-5', df[df.Protokol == 'ec57'])]
-        for grup, d in grup_list:
-            tp, fp, fn = d.TP.sum(), d.FP.sum(), d.FN.sum()
-            se, ppv, f1 = metrik(tp, fp, fn)
-            ringkas.append({'Konfigurasi': nama, 'Kelompok': grup, 'TP': tp, 'FP': fp, 'FN': fn,
-                            'Se gross (%)': round(se, 2), 'PPV gross (%)': round(ppv, 2), 'F1 gross (%)': round(f1, 2),
-                            'Se rerata (%)': round(d.Se.mean(), 2), 'Se SD': round(d.Se.std(), 2),
-                            'PPV rerata (%)': round(d.PPV.mean(), 2), 'PPV SD': round(d.PPV.std(), 2),
-                            'F1 rerata (%)': round(d.F1.mean(), 2), 'F1 SD': round(d.F1.std(), 2)})
+        ringkas += ringkas_hasil(rows, nama, protokol)
 
     rk = pd.DataFrame(ringkas)
-    param = pd.DataFrame([
-        ('Jendela pemrosesan (dtk, 0 = utuh)', a.jendela), ('Toleransi (ms)', a.toleransi*1000),
-        ('FS (Hz)', app.FS), ('Simbol detak', ''.join(sorted(BEAT_SYMBOLS))),
-        ('Pembeda gelombang T', app.PT_TWAVE_REJECT), ('Search-back k', app.PT_SEARCHBACK_K),
-        ('Inisialisasi SPKI/NPKI (dtk)', app.PT_INIT_SEC)], columns=['Parameter', 'Nilai'])
-    with pd.ExcelWriter(a.keluaran, engine='openpyxl') as w:
-        rk.to_excel(w, sheet_name='Ringkasan', index=False)
-        pd.DataFrame(rows).to_excel(w, sheet_name='Per_Rekaman', index=False)
-        param.to_excel(w, sheet_name='Parameter', index=False)
+    simpan_excel(a.keluaran, ringkas, rows, a.jendela, a.toleransi)
     print('\n' + rk.to_string(index=False))
     print(f'\nTersimpan: {a.keluaran}')
 

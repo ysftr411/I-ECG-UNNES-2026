@@ -74,6 +74,7 @@ Wiring lengkap: [docs/hardware_wiring.md](docs/hardware_wiring.md). Firmware: [s
 src/
   ecg_app.py              Aplikasi utama (GUI Tkinter + seluruh modul algoritma)
   evaluasi_mitbih.py      Evaluasi deteksi puncak R terhadap anotasi MIT-BIH (Se, PPV, F1)
+  uji_mitbih.py           Jendela pengujian MIT-BIH (tabel, grafik, letak kesalahan)
   esp32_firmware/         Firmware ESP32 (Arduino)
   download_mitbih.py      Unduh MIT-BIH dari PhysioNet
   convert_mitbih.py       Konversi MIT-BIH ke CSV
@@ -100,6 +101,10 @@ python src/ecg_app.py
 ```
 
 ### Evaluasi pada MIT-BIH
+
+**Dengan tampilan grafik:** klik dua kali `Uji_MITBIH.bat` (Windows) atau jalankan `python src/uji_mitbih.py`, lalu tekan **Uji Semua**. Jendela ini memuat seluruh rekaman, menampilkan Se, PPV, dan F1, serta menunjukkan letak setiap deteksi yang salah atau terlewat pada sinyalnya. Hasil dapat diekspor ke Excel dan PNG/PDF.
+
+**Lewat terminal:**
 
 ```bash
 python src/evaluasi_mitbih.py                              # ambang adaptif & tetap, 48 rekaman
